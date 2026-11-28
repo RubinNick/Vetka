@@ -6,6 +6,7 @@ add_executable(vetka WIN32 MACOSX_BUNDLE
     MainWindow.cpp MainWindow.h
     RepoListDelegate.cpp RepoListDelegate.h
     RepoPage.cpp RepoPage.h
+    SettingsDialog.cpp SettingsDialog.h
     Theme.cpp Theme.h
     WelcomePage.cpp WelcomePage.h
 )

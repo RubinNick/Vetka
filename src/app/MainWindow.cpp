@@ -1,11 +1,13 @@
 #include "MainWindow.h"
 
 #include "RepoPage.h"
+#include "SettingsDialog.h"
 #include "Theme.h"
 #include "WelcomePage.h"
 
 #include "core/RepoQueue.h"
 #include "core/RepoRegistry.h"
+#include "core/SshSettings.h"
 
 #include <QActionGroup>
 #include <QCloseEvent>
@@ -61,6 +63,7 @@ MainWindow::MainWindow(QWidget *parent)
         m_context.askpassPath = askpassHelperPath();
         m_context.askpassSocket = m_broker->socketName();
     }
+    m_context.sshCommand = SshConfig::load().command();
     connect(m_broker, &AskpassBroker::promptRequested, this, &MainWindow::showPrompt);
 
     buildMenu();
@@ -131,26 +134,49 @@ void MainWindow::buildMenu()
         QAction *action = theme->addAction(label, this, [mode] { Theme::setMode(mode); });
         action->setCheckable(true);
         action->setChecked(Theme::mode() == mode);
+        action->setData(static_cast<int>(mode));
         themeGroup->addAction(action);
+        m_themeActions.append(action);
     };
     addTheme(tr("&System"), Theme::Mode::System);
     addTheme(tr("&Light"), Theme::Mode::Light);
     addTheme(tr("&Dark"), Theme::Mode::Dark);
 
+    QAction *settings =
+        m_menu->addAction(tr("&Settings…"), QKeySequence::Preferences, this, &MainWindow::showSettings);
+    settings->setMenuRole(QAction::PreferencesRole); // macOS moves it into the application menu
     m_menu->addSeparator();
     QAction *quit = m_menu->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
 
     // A keyboard shortcut only works while its action belongs to a visible widget, and the
     // menu is hidden most of the time. So the window owns the actions too.
-    addActions({newTab, open, quit});
+    addActions({newTab, open, settings, quit});
 
 #ifdef Q_OS_MACOS
     // macOS keeps its menu bar at the top of the screen; the same commands appear there.
     QMenu *file = menuBar()->addMenu(tr("&File"));
-    file->addActions({newTab, open, quit});
+    file->addActions({newTab, open, settings, quit});
     QMenu *view = menuBar()->addMenu(tr("&View"));
     view->addMenu(theme);
 #endif
+}
+
+void MainWindow::showSettings()
+{
+    SettingsDialog dialog(m_context.gitPath, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    for (QAction *action : std::as_const(m_themeActions))
+        action->setChecked(action->data().toInt() == static_cast<int>(Theme::mode()));
+
+    // Every open tab starts git with the new SSH choice from now on.
+    m_context.sshCommand = dialog.sshConfig().command();
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto *repo = qobject_cast<RepoPage *>(pageAt(i)))
+            repo->setGitContext(m_context);
+        else if (auto *welcome = qobject_cast<WelcomePage *>(pageAt(i)))
+            welcome->setGitContext(m_context);
+    }
 }
 
 int MainWindow::addPage(QWidget *page, const QString &title, int index)
@@ -297,6 +323,7 @@ void MainWindow::addRepoTab(const QString &root)
     const int current = m_tabs->currentIndex();
     QWidget *welcome = qobject_cast<WelcomePage *>(currentPage());
     auto *page = new RepoPage(root, m_context, m_pages);
+    connect(page, &RepoPage::settingsRequested, this, &MainWindow::showSettings);
     const int index = addPage(page, QDir(root).dirName(), welcome ? current : -1);
     m_tabs->setTabToolTip(index, QDir::toNativeSeparators(root));
     m_tabs->setCurrentIndex(index);

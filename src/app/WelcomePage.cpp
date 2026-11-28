@@ -311,6 +311,12 @@ void WelcomePage::scanFolder()
     watcher->setFuture(QtConcurrent::run([folder] { return RepoScanner::scan(folder); }));
 }
 
+void WelcomePage::setGitContext(const GitContext &context)
+{
+    m_context = context;
+    m_queue->setContext(context);
+}
+
 void WelcomePage::cloneRepository()
 {
     CloneDialog dialog(m_context, this);

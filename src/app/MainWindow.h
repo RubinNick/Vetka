@@ -29,6 +29,7 @@ protected:
 
 private:
     void buildMenu();
+    void showSettings();
     void addWelcomeTab();
     // Tabs and pages are kept together by storing the page inside its tab.
     int addPage(QWidget *page, const QString &title, int index = -1);
@@ -45,6 +46,7 @@ private:
     QTabBar *m_tabs;
     QStackedWidget *m_pages;
     QMenu *m_menu;
+    QList<QAction *> m_themeActions;
     AskpassBroker *m_broker;
     RepoRegistry *m_registry;
     std::optional<GitInfo> m_git;

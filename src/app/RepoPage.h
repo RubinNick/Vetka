@@ -34,6 +34,11 @@ public:
     QString path() const { return m_path; }
     // Reads status, branches and history again.
     void refresh();
+    // New settings for starting git, for example another SSH program.
+    void setGitContext(const GitContext &context);
+
+signals:
+    void settingsRequested();
 
 protected:
     void showEvent(QShowEvent *event) override;

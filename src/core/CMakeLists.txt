@@ -10,6 +10,7 @@ add_library(vetka_core STATIC
     RepoQueue.cpp RepoQueue.h
     RepoRegistry.cpp RepoRegistry.h
     RepoScanner.cpp RepoScanner.h
+    SshSettings.cpp SshSettings.h
     StatusParser.cpp StatusParser.h
 )
 target_include_directories(vetka_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
