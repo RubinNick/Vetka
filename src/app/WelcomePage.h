@@ -28,6 +28,7 @@ public:
 
     // Reads branch and change counts again for every repository in the list.
     void refreshStatuses();
+    void setGitContext(const GitContext &context);
 
 signals:
     void openRepositoryRequested(const QString &folder);

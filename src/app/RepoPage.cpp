@@ -299,7 +299,6 @@ QWidget *RepoPage::buildToolbar()
         button->setToolTip(tip);
         return button;
     };
-    const QString later = tr("Not built yet. Planned for a later milestone.");
     QToolButton *branch = flat(tr("Branch"), tr("Create a new branch here"));
     m_mergeButton = flat(tr("Merge"), tr("Bring another branch's commits into this one"));
     m_stashButton = flat(tr("Stash"), tr("Put all changes aside for later and get a clean folder"));
@@ -307,8 +306,8 @@ QWidget *RepoPage::buildToolbar()
     QToolButton *tag = flat(tr("Tag"), tr("Give the selected commit a name, for example a version"));
     QToolButton *terminal = flat(tr("Terminal"), tr("Open a terminal in the repository folder"));
     QToolButton *explorer = flat(tr("Explorer"), tr("Show the repository folder in the file manager"));
-    QToolButton *settings = flat(tr("Settings"), later);
-    settings->setEnabled(false);
+    QToolButton *settings = flat(tr("Settings"), tr("Theme, SSH client and SSH keys"));
+    connect(settings, &QToolButton::clicked, this, &RepoPage::settingsRequested);
     connect(m_mergeButton, &QToolButton::clicked, this, [this] { merge(); });
     connect(m_stashButton, &QToolButton::clicked, this, &RepoPage::stash);
     connect(m_discardButton, &QToolButton::clicked, this, &RepoPage::discard);
@@ -440,6 +439,11 @@ QWidget *RepoPage::buildFilePanels()
     layout->addWidget(m_secondHeader);
     layout->addWidget(m_secondList, 1);
     return panel;
+}
+
+void RepoPage::setGitContext(const GitContext &context)
+{
+    m_queue->setContext(context);
 }
 
 void RepoPage::showEvent(QShowEvent *event)
