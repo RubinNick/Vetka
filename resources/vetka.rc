@@ -1,0 +1,2 @@
+// Gives vetka.exe its icon in Explorer and on the taskbar.
+IDI_ICON1 ICON "icons/vetka.ico"
