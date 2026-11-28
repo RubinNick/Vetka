@@ -9,12 +9,15 @@
 #include "core/Patch.h"
 #include "core/RepoQueue.h"
 
+#include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFontDatabase>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -163,6 +166,8 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
     m_history->setColumnWidth(HistoryModel::Date, 140);
     m_history->setColumnWidth(HistoryModel::Author, 130);
     m_history->setColumnWidth(HistoryModel::Hash, 80);
+    m_history->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_history, &QWidget::customContextMenuRequested, this, &RepoPage::showHistoryMenu);
     connect(m_history->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
             [this] { onHistorySelection(); });
 
@@ -201,7 +206,16 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
     commitLayout->setContentsMargins(10, 8, 10, 8);
     commitLayout->setSpacing(10);
     commitLayout->addWidget(m_message, 1);
-    commitLayout->addWidget(m_commitNow, 0, Qt::AlignBottom);
+    m_amend = new QCheckBox(tr("Amend last commit"), this);
+    m_amend->setToolTip(tr("Replace the last commit instead of adding a new one: fix its message or add "
+                           "the staged files to it."));
+    connect(m_amend, &QCheckBox::toggled, this, &RepoPage::amendToggled);
+    auto *commitButtons = new QVBoxLayout;
+    commitButtons->setSpacing(6);
+    commitButtons->addStretch(1);
+    commitButtons->addWidget(m_amend);
+    commitButtons->addWidget(m_commitNow, 0, Qt::AlignRight);
+    commitLayout->addLayout(commitButtons);
 
     // --- Putting it together ----------------------------------------------------------------
     auto *lower = new QSplitter(Qt::Horizontal, this);
@@ -322,7 +336,7 @@ QWidget *RepoPage::buildToolbar()
             action->setChecked(branch == m_status.branch);
         }
         branchMenu->addSeparator();
-        branchMenu->addAction(tr("New branch…"), this, &RepoPage::createBranch);
+        branchMenu->addAction(tr("New branch…"), this, [this] { createBranch(); });
     });
 
     const auto tool = [this](const QString &text, const QString &tip) {
@@ -368,8 +382,8 @@ QWidget *RepoPage::buildToolbar()
     connect(m_mergeButton, &QToolButton::clicked, this, [this] { merge(); });
     connect(m_stashButton, &QToolButton::clicked, this, &RepoPage::stash);
     connect(m_discardButton, &QToolButton::clicked, this, &RepoPage::discard);
-    connect(tag, &QToolButton::clicked, this, &RepoPage::createTag);
-    connect(branch, &QToolButton::clicked, this, &RepoPage::createBranch);
+    connect(tag, &QToolButton::clicked, this, [this] { createTag(); });
+    connect(branch, &QToolButton::clicked, this, [this] { createBranch(); });
     connect(terminal, &QToolButton::clicked, this, &RepoPage::openTerminal);
     connect(explorer, &QToolButton::clicked, this,
             [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(m_path)); });
@@ -546,14 +560,28 @@ void RepoPage::refresh()
         parts->remotes = result;
         done();
     });
-    // While a merge waits on conflicts, git keeps a marker called MERGE_HEAD.
+    // While a merge, cherry-pick or revert waits on conflicts, git keeps a marker file for it.
+    // This asks git where those three files would be; which one exists tells what is going on.
     GitCommand merging;
     merging.workDir = m_path;
-    merging.args = {QStringLiteral("rev-parse"), QStringLiteral("-q"), QStringLiteral("--verify"),
-                    QStringLiteral("MERGE_HEAD")};
+    merging.args = {QStringLiteral("rev-parse"), QStringLiteral("--git-path"), QStringLiteral("MERGE_HEAD"),
+                    QStringLiteral("--git-path"), QStringLiteral("CHERRY_PICK_HEAD"),
+                    QStringLiteral("--git-path"), QStringLiteral("REVERT_HEAD")};
     m_queue->run(merging, this, [this](const GitResult &result) {
-        m_merging = result.ok();
-        m_mergeButton->setText(m_merging ? tr("Abort merge") : tr("Merge"));
+        const QStringList markers = QString::fromUtf8(result.out).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        const QStringList commands = {QStringLiteral("merge"), QStringLiteral("cherry-pick"), QStringLiteral("revert")};
+        m_merging = false;
+        for (int i = 0; result.ok() && i < markers.size() && i < commands.size(); ++i) {
+            if (QFile::exists(QDir(m_path).absoluteFilePath(markers.at(i).trimmed()))) {
+                m_merging = true;
+                m_pendingCommand = commands.at(i);
+                break;
+            }
+        }
+        m_mergeButton->setText(m_merging ? tr("Abort %1").arg(m_pendingCommand) : tr("Merge"));
+        if (m_merging && m_amend->isChecked())
+            m_amend->setChecked(false);
+        m_amend->setEnabled(!m_merging);
         updateCommitButton();
         // After "Abort merge" the message git suggested for the merge is no longer wanted.
         if (!m_merging && !m_mergeMessage.isEmpty() && m_message->toPlainText() == m_mergeMessage)
@@ -1089,9 +1117,10 @@ void RepoPage::runWrite(const QStringList &args, const QString &what, const QByt
             QString error = QString::fromUtf8(result.err).trimmed();
             if (output.contains(QLatin1String("CONFLICT"))) {
                 m_statusText->setText(tr("%1: stopped on conflicts").arg(what));
-                error = tr("The merge stopped because some files were changed on both sides.\n\n"
+                error = tr("Git stopped because some files were changed on both sides.\n\n"
                            "Open the files marked U under \"Unstaged files\", fix them, double-click each to "
-                           "mark it resolved, then commit. Or press \"Abort merge\" to go back.\n\n%1")
+                           "mark it resolved, then commit. Or press the Abort button in the toolbar to go "
+                           "back.\n\n%1")
                             .arg(output.right(800));
             } else if (error.isEmpty()) {
                 error = output;
@@ -1105,7 +1134,8 @@ void RepoPage::runWrite(const QStringList &args, const QString &what, const QByt
 bool RepoPage::canCommit() const
 {
     // A merge whose conflicts are all resolved can be committed even when nothing else is staged.
-    return m_status.conflicted == 0 && (m_status.staged > 0 || m_merging);
+    // Amending may change only the message, so it needs no staged files either.
+    return m_status.conflicted == 0 && (m_status.staged > 0 || m_merging || m_amend->isChecked());
 }
 
 void RepoPage::updateCommitButton()
@@ -1134,9 +1164,19 @@ void RepoPage::commit()
     const QString message = m_message->toPlainText().trimmed();
     if (message.isEmpty() || !canCommit())
         return;
+    const bool amend = m_amend->isChecked();
+    // A commit that is already on the server should not be rewritten without a warning.
+    if (amend && !m_status.upstream.isEmpty() && m_status.ahead == 0
+        && !confirm(tr("Amend last commit"),
+                    tr("The last commit seems to be pushed already. If you change it, the next push will be "
+                       "refused and others who pulled it will have trouble."),
+                    tr("Amend anyway")))
+        return;
     // The message goes to git through its input, so any characters are safe.
     GitCommand command;
     command.args = {QStringLiteral("commit"), QStringLiteral("-F"), QStringLiteral("-")};
+    if (amend)
+        command.args << QStringLiteral("--amend");
     command.workDir = m_path;
     command.write = true;
     command.stdinData = message.toUtf8();
@@ -1145,6 +1185,8 @@ void RepoPage::commit()
     m_commitNow->setEnabled(false);
     m_queue->run(command, this, [this](const GitResult &result) {
         if (result.ok()) {
+            m_amendMessage.clear();
+            m_amend->setChecked(false);
             m_message->clear();
             m_statusText->setText(tr("Commit: done"));
             m_selectedCommit.clear();
@@ -1177,14 +1219,98 @@ void RepoPage::push()
     runWrite(args, tr("Push"));
 }
 
-void RepoPage::createBranch()
+void RepoPage::createBranch(const QString &startCommit)
 {
     bool accepted = false;
     const QString name =
-        QInputDialog::getText(this, tr("New branch"), tr("Branch name"), QLineEdit::Normal, QString(), &accepted)
+        QInputDialog::getText(this, tr("New branch"),
+                              startCommit.isEmpty() ? tr("Branch name")
+                                                    : tr("Name of the branch starting at commit %1").arg(startCommit.left(7)),
+                              QLineEdit::Normal, QString(), &accepted)
             .trimmed();
-    if (accepted && !name.isEmpty())
-        runWrite({QStringLiteral("switch"), QStringLiteral("-c"), name}, tr("New branch"));
+    if (!accepted || name.isEmpty())
+        return;
+    QStringList args{QStringLiteral("switch"), QStringLiteral("-c"), name};
+    if (!startCommit.isEmpty())
+        args << startCommit;
+    runWrite(args, tr("New branch"));
+}
+
+void RepoPage::amendToggled(bool on)
+{
+    updateCommitButton();
+    m_commitNow->setText(on ? tr("Amend") : tr("Commit"));
+    if (!on) {
+        // Take the loaded message away again, unless the user has edited it.
+        if (!m_amendMessage.isEmpty() && m_message->toPlainText() == m_amendMessage)
+            m_message->clear();
+        m_amendMessage.clear();
+        return;
+    }
+    if (!m_message->toPlainText().trimmed().isEmpty())
+        return; // keep what the user already typed
+    GitCommand last;
+    last.workDir = m_path;
+    last.args = {QStringLiteral("log"), QStringLiteral("-1"), QStringLiteral("--format=%B")};
+    m_queue->run(last, this, [this](const GitResult &result) {
+        if (!result.ok() || !m_amend->isChecked() || !m_message->toPlainText().trimmed().isEmpty())
+            return;
+        m_amendMessage = QString::fromUtf8(result.out).trimmed();
+        m_message->setPlainText(m_amendMessage);
+    });
+}
+
+void RepoPage::showHistoryMenu(const QPoint &position)
+{
+    const QModelIndex index = m_history->indexAt(position);
+    const Commit *found = index.isValid() ? m_model->commitAt(index.row()) : nullptr;
+    if (!found)
+        return; // the "Uncommitted changes" row or empty space
+    const Commit commit = *found; // a copy: the table may be reloaded while the menu is open
+    const QString shortId = commit.id.left(7);
+    const QString branch = m_status.detached() ? tr("the current commit") : m_status.branch;
+
+    QMenu menu(this);
+    // These change the current branch, which is not possible in the middle of a merge.
+    QAction *pick = menu.addAction(tr("Cherry-pick onto %1").arg(branch));
+    QAction *revert = menu.addAction(tr("Revert this commit"));
+    QMenu *resetMenu = menu.addMenu(tr("Reset %1 to this commit").arg(branch));
+    QAction *soft = resetMenu->addAction(tr("Soft: keep all changes staged"));
+    QAction *mixed = resetMenu->addAction(tr("Mixed: keep all changes in the files"));
+    QAction *hard = resetMenu->addAction(tr("Hard: throw all changes away"));
+    for (QAction *action : {pick, revert})
+        action->setEnabled(!m_merging);
+    resetMenu->setEnabled(!m_merging && !m_status.detached());
+    menu.addSeparator();
+    QAction *newBranch = menu.addAction(tr("New branch here…"));
+    QAction *newTag = menu.addAction(tr("New tag here…"));
+    menu.addSeparator();
+    QAction *copy = menu.addAction(tr("Copy commit id"));
+
+    const QAction *chosen = menu.exec(m_history->viewport()->mapToGlobal(position));
+    if (!chosen)
+        return;
+    if (chosen == pick) {
+        runWrite(cherryPickArguments(commit), tr("Cherry-pick %1").arg(shortId));
+    } else if (chosen == revert) {
+        runWrite(revertArguments(commit), tr("Revert %1").arg(shortId));
+    } else if (chosen == soft) {
+        runWrite(resetArguments(ResetMode::Soft, commit.id), tr("Reset to %1").arg(shortId));
+    } else if (chosen == mixed) {
+        runWrite(resetArguments(ResetMode::Mixed, commit.id), tr("Reset to %1").arg(shortId));
+    } else if (chosen == hard) {
+        if (confirm(tr("Reset %1").arg(branch),
+                    tr("Move %1 to commit %2 and throw away every change after it, including all "
+                       "uncommitted changes? This cannot be undone.").arg(branch, shortId),
+                    tr("Reset and discard")))
+            runWrite(resetArguments(ResetMode::Hard, commit.id), tr("Reset to %1").arg(shortId));
+    } else if (chosen == newBranch) {
+        createBranch(commit.id);
+    } else if (chosen == newTag) {
+        createTag(commit.id);
+    } else if (chosen == copy) {
+        QGuiApplication::clipboard()->setText(commit.id);
+    }
 }
 
 void RepoPage::checkout(const QString &branch)
@@ -1269,9 +1395,11 @@ void RepoPage::stash()
 void RepoPage::merge(const QString &branch)
 {
     if (m_merging) {
-        if (confirm(tr("Abort merge"),
-                    tr("Stop the merge and go back to how the branch was before it started?"), tr("Abort merge")))
-            runWrite({QStringLiteral("merge"), QStringLiteral("--abort")}, tr("Abort merge"));
+        // The same button aborts whichever of merge, cherry-pick or revert is waiting.
+        const QString title = tr("Abort %1").arg(m_pendingCommand);
+        if (confirm(title, tr("Stop the %1 and go back to how the branch was before it started?").arg(m_pendingCommand),
+                    title))
+            runWrite({m_pendingCommand, QStringLiteral("--abort")}, title);
         return;
     }
 
@@ -1297,10 +1425,11 @@ void RepoPage::merge(const QString &branch)
     runWrite({QStringLiteral("merge"), QStringLiteral("--no-edit"), chosen}, tr("Merge %1").arg(chosen));
 }
 
-void RepoPage::createTag()
+void RepoPage::createTag(const QString &commit)
 {
-    // The tag goes on the commit selected in the history, or on the current commit.
-    const QString target = m_showingWorkingCopy ? QString() : m_shownCommit;
+    // The tag goes on the given commit, else on the one selected in the history, else on the
+    // current commit.
+    const QString target = !commit.isEmpty() ? commit : m_showingWorkingCopy ? QString() : m_shownCommit;
     bool accepted = false;
     const QString name = QInputDialog::getText(this, tr("New tag"),
                                                target.isEmpty() ? tr("Tag name for the current commit")
