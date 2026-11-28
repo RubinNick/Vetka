@@ -61,18 +61,30 @@ private:
     void stagePaths(const QStringList &paths);
     void unstagePaths(const QStringList &paths);
     void commit();
+    bool canCommit() const;
+    void updateCommitButton();
     void push();
     void createBranch();
     void checkout(const QString &branch);
     void sidebarActivated(QTreeWidgetItem *item);
     void sidebarClicked(QTreeWidgetItem *item);
     void openTerminal();
+    void discard();
+    void stash();
+    void merge(const QString &branch = QString());
+    void createTag();
+    void showSidebarMenu(const QPoint &position);
+    // Asks "are you sure" for actions that lose work. Returns true when the user agrees.
+    bool confirm(const QString &title, const QString &text, const QString &actionLabel);
 
     QString m_path;
     RepoQueue *m_queue;
     StatusSummary m_status;
     QStringList m_localBranches;
     QStringList m_remotes;
+    QStringList m_remoteBranches;
+    QString m_mergeMessage; // the text git suggested for the merge commit
+    bool m_merging = false; // a merge stopped on conflicts and waits to be finished or aborted
     Mode m_mode = Mode::History;
     bool m_showingWorkingCopy = false;
     QString m_shownCommit;    // the commit whose files are listed, when not the working copy
@@ -85,6 +97,9 @@ private:
     QPushButton *m_commitButton;
     QPushButton *m_pushButton;
     QPushButton *m_pullButton;
+    QToolButton *m_mergeButton;
+    QToolButton *m_stashButton;
+    QToolButton *m_discardButton;
     QTreeWidget *m_sidebar;
     QTreeWidgetItem *m_fileStatusItem = nullptr;
     QTreeWidgetItem *m_historyItem = nullptr;
