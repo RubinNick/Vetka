@@ -1,0 +1,13 @@
+# The core library holds all Git logic and has no UI code, so it can be tested on its own.
+add_library(vetka_core STATIC
+    AskpassBroker.cpp AskpassBroker.h
+    AskpassProtocol.h
+    GitContext.cpp GitContext.h
+    GitExecutable.cpp GitExecutable.h
+    GitOperation.cpp GitOperation.h
+    GitTypes.h
+    RepoQueue.cpp RepoQueue.h
+    StatusParser.cpp StatusParser.h
+)
+target_include_directories(vetka_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(vetka_core PUBLIC Qt6::Core Qt6::Network)

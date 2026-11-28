@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Vetka
+GenericName=Git Client
+Comment=Cross-platform Git client
+Exec=vetka %f
+Icon=vetka
+Categories=Development;RevisionControl;Qt;
+Terminal=false
+StartupWMClass=vetka
