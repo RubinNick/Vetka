@@ -266,6 +266,24 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
     historyLayout->setSpacing(0);
     historyLayout->addWidget(m_searchBar);
     historyLayout->addWidget(m_history, 1);
+    // Shown under the table when git has more commits than were asked for.
+    m_historyLimit = HistoryLimit;
+    m_moreBar = new QWidget(this);
+    m_moreBar->setObjectName(QStringLiteral("PanelHeader"));
+    auto *moreLayout = new QHBoxLayout(m_moreBar);
+    moreLayout->setContentsMargins(12, 4, 12, 4);
+    m_moreText = new QLabel(m_moreBar);
+    auto *more = new QPushButton(tr("Load %L1 more").arg(HistoryLimit), m_moreBar);
+    more->setObjectName(QStringLiteral("Small"));
+    connect(more, &QPushButton::clicked, this, [this] {
+        m_historyLimit += HistoryLimit;
+        loadHistory();
+    });
+    moreLayout->addWidget(m_moreText);
+    moreLayout->addStretch(1);
+    moreLayout->addWidget(more);
+    m_moreBar->setVisible(false);
+    historyLayout->addWidget(m_moreBar);
 
     content->addWidget(m_historyPanel);
     content->addWidget(lower);
@@ -512,6 +530,27 @@ QWidget *RepoPage::buildFilePanels()
         if (m_secondList->selectedItems().isEmpty())
             return;
         QMenu menu(this);
+        // Files in conflict (marked U) get shortcuts that take one whole side.
+        QStringList conflicted;
+        const QList<QListWidgetItem *> chosen = m_secondList->selectedItems();
+        for (const QListWidgetItem *item : chosen) {
+            if (item->data(LetterRole).toChar() == QLatin1Char('U'))
+                conflicted << item->data(NameRole).toString();
+        }
+        if (!conflicted.isEmpty()) {
+            QAction *mine = menu.addAction(tr("Resolve using my version"), this,
+                                           [this, conflicted] { takeConflictSide(true, conflicted); });
+            mine->setToolTip(rebasing() ? tr("Keep the file as it is in your commit that is being moved")
+                                        : tr("Keep the file as it is on the current branch"));
+            QAction *other = menu.addAction(tr("Resolve using the other version"), this,
+                                            [this, conflicted] { takeConflictSide(false, conflicted); });
+            other->setToolTip(rebasing() ? tr("Keep the file as it is on the branch you rebase onto")
+                                         : tr("Keep the file as it comes from the other branch or commit"));
+            menu.addAction(tr("Mark as resolved"), this, [this, conflicted] { stagePaths(conflicted); })
+                ->setToolTip(tr("Use the file as it is on disk now, after you fixed it by hand"));
+            menu.setToolTipsVisible(true);
+            menu.addSeparator();
+        }
         menu.addAction(tr("Stage selected"), this, [this] { stagePaths(selectedPaths(m_secondList)); });
         menu.addSeparator();
         menu.addAction(tr("Discard changes…"), this, &RepoPage::discard);
@@ -696,7 +735,7 @@ void RepoPage::loadHistory()
         log.args = searchArguments(SearchField(m_searchField->currentData().toInt()), text, SearchLimit);
         m_searchInfo->setText(tr("Searching…"));
     } else {
-        log.args = logArguments(HistoryLimit);
+        log.args = logArguments(m_historyLimit);
     }
     // "search" travels with the request: when the answer arrives after the user has switched
     // between History and Search, onLog() can tell that it is out of date.
@@ -710,6 +749,8 @@ void RepoPage::onLog(const GitResult &result, bool search)
     // A brand-new repository has no commits and "git log" fails; that is simply an empty list.
     const QList<Commit> commits = result.ok() ? parseLog(result.out) : QList<Commit>();
     const QString wanted = m_selectedCommit;
+    m_moreBar->setVisible(!search && commits.size() >= m_historyLimit);
+    m_moreText->setText(tr("Showing the newest %L1 commits. Older ones are not loaded.").arg(commits.size()));
     if (search) {
         // Search results are a plain list: no "Uncommitted changes" row and no branch lines,
         // because the commits between the matches are missing.
@@ -1189,6 +1230,30 @@ void RepoPage::stagePaths(const QStringList &paths)
         return;
     // "--" ends the options, so a file name can never be read as a git option.
     runWrite(QStringList{QStringLiteral("add"), QStringLiteral("-A"), QStringLiteral("--")} + paths, tr("Stage"));
+}
+
+void RepoPage::takeConflictSide(bool mine, const QStringList &paths)
+{
+    if (paths.isEmpty())
+        return;
+    // Git names the two sides "ours" (where it stood) and "theirs" (what is brought in). In a
+    // rebase git stands on the other branch and brings in your commits, so there your own work
+    // is "theirs".
+    const bool ours = rebasing() ? !mine : mine;
+    GitCommand take;
+    take.workDir = m_path;
+    take.write = true;
+    take.args = takeConflictSideArguments(ours, paths);
+    m_queue->run(take, this, [this, paths](const GitResult &result) {
+        if (!result.ok()) {
+            // Happens when one side deleted the file: there is no version to take.
+            QMessageBox::warning(this, tr("Resolve conflict"),
+                                 tr("Git could not take that version:\n\n%1").arg(QString::fromUtf8(result.err).trimmed().right(800)));
+            refresh();
+            return;
+        }
+        stagePaths(paths); // marks the files resolved
+    });
 }
 
 void RepoPage::unstagePaths(const QStringList &paths)

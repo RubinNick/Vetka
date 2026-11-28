@@ -79,6 +79,8 @@ private:
     void runWrite(const QStringList &args, const QString &what, const QByteArray &stdinData = {});
     void stagePaths(const QStringList &paths);
     void unstagePaths(const QStringList &paths);
+    // Resolves conflicted files by taking one whole side: the user's own work or the other one.
+    void takeConflictSide(bool mine, const QStringList &paths);
     void commit();
     bool canCommit() const;
     void updateCommitButton();
@@ -154,6 +156,9 @@ private:
     QLineEdit *m_searchText;
     QLabel *m_searchInfo;
     QTreeView *m_history;
+    int m_historyLimit;      // how many commits the history asks git for
+    QWidget *m_moreBar;      // "showing the newest N commits" with a button to load more
+    QLabel *m_moreText;
     QLabel *m_firstTitle;
     QPushButton *m_firstButton;
     QListWidget *m_firstList; // staged files, or the files of the selected commit

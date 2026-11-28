@@ -58,6 +58,11 @@ QStringList rebaseArguments(const QString &onto);
 // Goes on with a rebase that stopped on conflicts, after they were resolved and staged.
 QStringList rebaseContinueArguments();
 
+// For files in conflict: take one whole side of the file. "ours" is the side git was standing on
+// when the conflict happened, "theirs" the side being brought in. Run "git add" on the files
+// afterwards to mark them resolved.
+QStringList takeConflictSideArguments(bool ours, const QStringList &paths);
+
 // One piece of a branch line inside a history row. A row is split into an upper and a lower
 // half; a piece goes from one lane at the edge of the row to another lane at its middle.
 struct GraphLine {

@@ -204,6 +204,10 @@ QPlainTextEdit#Message:focus { border-color: @accent; }
 QPushButton#Small { background: @btn; color: @text; border: 1px solid @btnline; border-radius: 3px;
     padding: 2px 9px; }
 QPushButton#Small:hover { border-color: @accent; }
+QCheckBox::indicator { width: 11px; height: 11px; border: 1px solid @btnline; border-radius: 3px;
+    background: @field; }
+QCheckBox::indicator:hover { border-color: @accent; }
+QCheckBox::indicator:checked { background: @primary; border: 3px double @field; }
 QPushButton#BlockButton { background: @btn; color: @text; border: 1px solid @btnline; border-radius: 3px;
     padding: 0px 7px; font-size: 11px; }
 QPushButton#BlockButton:hover { border-color: @accent; }

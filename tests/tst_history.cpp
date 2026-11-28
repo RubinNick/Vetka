@@ -280,6 +280,51 @@ private slots:
         QCOMPARE(git(repo, {QStringLiteral("branch"), QStringLiteral("--show-current")}).trimmed(), QByteArray("side"));
     }
 
+    // A merge conflict resolved by taking one whole side of the file.
+    void takesOneSideOfAConflict_data()
+    {
+        QTest::addColumn<bool>("ours");
+        QTest::addColumn<QByteArray>("expected");
+        QTest::newRow("ours") << true << QByteArray("from main\n");
+        QTest::newRow("theirs") << false << QByteArray("from side\n");
+    }
+    void takesOneSideOfAConflict()
+    {
+        QFETCH(bool, ours);
+        QFETCH(QByteArray, expected);
+        if (QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty())
+            QSKIP("git is not installed");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString repo = dir.path();
+        const QStringList me = {QStringLiteral("-c"), QStringLiteral("user.name=T"), QStringLiteral("-c"),
+                                QStringLiteral("user.email=t@example.com")};
+        const auto save = [&](const QByteArray &text, const QString &message) {
+            writeFile(repo + QStringLiteral("/a.txt"), text);
+            git(repo, {QStringLiteral("add"), QStringLiteral("-A")});
+            git(repo, me + QStringList{QStringLiteral("commit"), QStringLiteral("-q"), QStringLiteral("-m"), message});
+        };
+        git(repo, {QStringLiteral("init"), QStringLiteral("-q"), QStringLiteral("-b"), QStringLiteral("main")});
+        git(repo, {QStringLiteral("config"), QStringLiteral("core.autocrlf"), QStringLiteral("false")});
+        save("start\n", QStringLiteral("first"));
+        git(repo, {QStringLiteral("switch"), QStringLiteral("-q"), QStringLiteral("-c"), QStringLiteral("side")});
+        save("from side\n", QStringLiteral("side"));
+        git(repo, {QStringLiteral("switch"), QStringLiteral("-q"), QStringLiteral("main")});
+        save("from main\n", QStringLiteral("main"));
+        QProcess merge; // expected to stop on the conflict
+        merge.setWorkingDirectory(repo);
+        merge.start(QStandardPaths::findExecutable(QStringLiteral("git")), me + QStringList{QStringLiteral("merge"), QStringLiteral("side")});
+        merge.waitForFinished(30000);
+        QVERIFY(git(repo, {QStringLiteral("status"), QStringLiteral("--porcelain")}).startsWith("UU a.txt"));
+
+        git(repo, takeConflictSideArguments(ours, {QStringLiteral("a.txt")}));
+        git(repo, {QStringLiteral("add"), QStringLiteral("--"), QStringLiteral("a.txt")});
+        QFile file(repo + QStringLiteral("/a.txt"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), expected);
+        QVERIFY(!git(repo, {QStringLiteral("status"), QStringLiteral("--porcelain")}).contains("UU"));
+    }
+
     void parsesNameStatus()
     {
         QByteArray output;
