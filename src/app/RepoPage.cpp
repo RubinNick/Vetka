@@ -1,10 +1,12 @@
 #include "RepoPage.h"
 
+#include "DiffView.h"
 #include "HistoryView.h"
 #include "Theme.h"
 
 #include "core/Accounts.h"
 #include "core/GitOperation.h"
+#include "core/Patch.h"
 #include "core/RepoQueue.h"
 
 #include <QComboBox>
@@ -114,6 +116,19 @@ QFrame *divider(QWidget *parent)
     return line;
 }
 
+// "git diff" for one file of the working copy; staged = what is already marked for the commit.
+// The extra options switch off personal git settings (colours, other diff tools, other path
+// prefixes) that would make the output unusable as a patch.
+QStringList workingDiffArguments(bool staged, const QString &path)
+{
+    QStringList args = {QStringLiteral("diff"), QStringLiteral("--no-color"), QStringLiteral("--no-ext-diff"),
+                        QStringLiteral("--src-prefix=a/"), QStringLiteral("--dst-prefix=b/")};
+    if (staged)
+        args << QStringLiteral("--cached");
+    args << QStringLiteral("--") << path;
+    return args;
+}
+
 QStringList selectedPaths(const QListWidget *list)
 {
     QStringList paths;
@@ -154,7 +169,8 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
     // --- Diff view --------------------------------------------------------------------------
     m_diffTitle = new QLabel(this);
     m_diffTitle->setObjectName(QStringLiteral("PanelTitle"));
-    m_diff = new QPlainTextEdit(this);
+    m_diff = new DiffView(this);
+    connect(m_diff, &DiffView::blockActionTriggered, this, &RepoPage::blockAction);
     m_diff->setObjectName(QStringLiteral("Diff"));
     m_diff->setReadOnly(true);
     m_diff->setFrameShape(QFrame::NoFrame);
@@ -930,22 +946,30 @@ void RepoPage::showFileDiff(QListWidget *list)
     GitCommand command;
     command.workDir = m_path;
     bool exitOneIsFine = false;
+    DiffKind kind = DiffKind::Other;
     if (!m_showingWorkingCopy) {
         command.args = {QStringLiteral("show"), QStringLiteral("--format="),
                         QStringLiteral("--diff-merges=first-parent"), m_shownCommit, QStringLiteral("--"), path};
     } else if (first) {
-        command.args = {QStringLiteral("diff"), QStringLiteral("--cached"), QStringLiteral("--"), path};
+        command.args = workingDiffArguments(true, path);
+        kind = DiffKind::Staged;
     } else if (item->data(LetterRole).toChar() == QLatin1Char('?')) {
         // A file git does not know yet: compare it with "nothing" to show its whole content.
         command.args = {QStringLiteral("diff"), QStringLiteral("--no-index"), QStringLiteral("--"),
                         QStringLiteral("/dev/null"), path};
         exitOneIsFine = true; // with --no-index, exit code 1 only means "there are differences"
     } else {
-        command.args = {QStringLiteral("diff"), QStringLiteral("--"), path};
+        command.args = workingDiffArguments(false, path);
+        // A file in conflict (U) is shown in a special three-way form that cannot be staged
+        // block by block.
+        if (item->data(LetterRole).toChar() != QLatin1Char('U'))
+            kind = DiffKind::Unstaged;
     }
-    m_queue->run(command, this, [this, key, exitOneIsFine](const GitResult &result) {
+    m_queue->run(command, this, [this, key, kind, exitOneIsFine](const GitResult &result) {
         if (key != m_diffKey)
             return;
+        m_diffKind = result.ok() ? kind : DiffKind::Other;
+        m_diffRaw = result.out;
         if (result.ok() || (exitOneIsFine && result.exitCode == 1))
             setDiffText(QString::fromUtf8(result.out));
         else
@@ -964,10 +988,20 @@ void RepoPage::setDiffText(const QString &text)
         shown = shown.mid(firstHunk + 1);
 
     QStringList lines = shown.split(QLatin1Char('\n'));
-    if (lines.size() > DiffLineLimit) {
+    const bool complete = lines.size() <= DiffLineLimit;
+    if (!complete) {
         lines = lines.mid(0, DiffLineLimit);
         lines << tr("… the rest of this file's changes is not shown (more than %1 lines).").arg(DiffLineLimit);
     }
+    // Block buttons only where the whole diff is on screen and git can apply a single block.
+    QStringList actions;
+    if (complete && hunkCount(m_diffRaw) > 0) {
+        if (m_diffKind == DiffKind::Unstaged)
+            actions = {tr("Stage block"), tr("Discard block")};
+        else if (m_diffKind == DiffKind::Staged)
+            actions = {tr("Unstage block")};
+    }
+    m_diff->setBlockActions(actions);
     m_diff->setPlainText(lines.join(QLatin1Char('\n')));
 
     // Colour whole lines: green for added, red for removed, blue for block headers.
@@ -999,6 +1033,34 @@ void RepoPage::setDiffText(const QString &text)
 }
 
 // --- Changing the repository --------------------------------------------------------------------
+
+void RepoPage::blockAction(int block, int action)
+{
+    const QByteArray patch = hunkPatch(m_diffRaw, block);
+    if (patch.isEmpty() || m_diffKind == DiffKind::Other)
+        return;
+    // "git apply" reads the patch from its input ("-"). --cached changes what is staged and
+    // leaves the file on disk alone; --reverse takes the block back out.
+    QStringList args = {QStringLiteral("apply"), QStringLiteral("--whitespace=nowarn")};
+    QString what;
+    if (m_diffKind == DiffKind::Staged) {
+        args << QStringLiteral("--cached") << QStringLiteral("--reverse");
+        what = tr("Unstage block");
+    } else if (action == 0) {
+        args << QStringLiteral("--cached");
+        what = tr("Stage block");
+    } else {
+        if (!confirm(tr("Discard block"),
+                     tr("Throw away this block of changes in the file? This cannot be undone."),
+                     tr("Discard")))
+            return;
+        args << QStringLiteral("--reverse");
+        what = tr("Discard block");
+    }
+    args << QStringLiteral("-");
+    // Forget which file is shown so the diff is read again after the change.
+    runWrite(args, what, patch);
+}
 
 void RepoPage::runWrite(const QStringList &args, const QString &what, const QByteArray &stdinData)
 {

@@ -23,6 +23,7 @@ class QTreeWidgetItem;
 namespace vetka {
 
 class AccountStore;
+class DiffView;
 class GitOperation;
 class HistoryModel;
 class RepoQueue;
@@ -68,6 +69,8 @@ private:
     void fillWorkingLists();
     void showFileDiff(QListWidget *list);
     void setDiffText(const QString &text);
+    // Stages, unstages or throws away one block of the file shown in the diff view.
+    void blockAction(int block, int action);
 
     // Runs a git command that changes something, reports failure, then refreshes.
     void runWrite(const QStringList &args, const QString &what, const QByteArray &stdinData = {});
@@ -107,6 +110,10 @@ private:
     QString m_shownCommit;    // the commit whose files are listed, when not the working copy
     QString m_selectedCommit; // kept across refreshes
     QString m_diffKey;        // which file the diff view shows now
+    // What the diff view shows, which decides the buttons on its blocks.
+    enum class DiffKind { Other, Unstaged, Staged };
+    DiffKind m_diffKind = DiffKind::Other;
+    QByteArray m_diffRaw; // git's output for the shown file, exactly as printed
     QPointer<GitOperation> m_running;
 
     HistoryModel *m_model;
@@ -134,7 +141,7 @@ private:
     QLabel *m_secondTitle;
     QListWidget *m_secondList; // unstaged files
     QLabel *m_diffTitle;
-    QPlainTextEdit *m_diff;
+    DiffView *m_diff;
     QWidget *m_commitBox;
     QPlainTextEdit *m_message;
     QPushButton *m_commitNow;

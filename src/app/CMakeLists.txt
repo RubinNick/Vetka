@@ -1,6 +1,7 @@
 add_executable(vetka WIN32 MACOSX_BUNDLE
     main.cpp
     CloneDialog.cpp CloneDialog.h
+    DiffView.cpp DiffView.h
     HistoryView.cpp HistoryView.h
     HostingClient.cpp HostingClient.h
     Icons.cpp Icons.h

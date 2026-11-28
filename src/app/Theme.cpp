@@ -204,6 +204,9 @@ QPlainTextEdit#Message:focus { border-color: @accent; }
 QPushButton#Small { background: @btn; color: @text; border: 1px solid @btnline; border-radius: 3px;
     padding: 2px 9px; }
 QPushButton#Small:hover { border-color: @accent; }
+QPushButton#BlockButton { background: @btn; color: @text; border: 1px solid @btnline; border-radius: 3px;
+    padding: 0px 7px; font-size: 11px; }
+QPushButton#BlockButton:hover { border-color: @accent; }
 QPushButton#Small:disabled { color: @off; }
 QSplitter::handle { background: @line; }
 QToolButton#Picker { text-align: left; }
