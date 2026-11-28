@@ -3,6 +3,7 @@
 #include "HistoryView.h"
 #include "Theme.h"
 
+#include "core/Accounts.h"
 #include "core/GitOperation.h"
 #include "core/RepoQueue.h"
 
@@ -121,8 +122,8 @@ QStringList selectedPaths(const QListWidget *list)
 
 } // namespace
 
-RepoPage::RepoPage(const QString &path, const GitContext &context, QWidget *parent)
-    : QWidget(parent), m_path(path), m_queue(new RepoQueue(context, this)), m_model(new HistoryModel(this))
+RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext &context, QWidget *parent)
+    : QWidget(parent), m_path(path), m_accounts(accounts), m_queue(new RepoQueue(context, this)), m_model(new HistoryModel(this))
 {
     // --- History table ----------------------------------------------------------------------
     m_history = new QTreeView(this);
@@ -1140,6 +1141,28 @@ void RepoPage::createTag()
     runWrite(args, tr("Tag"));
 }
 
+void RepoPage::useAccount(const QString &host, const QString &username)
+{
+    // Stored in this repository's own git settings as "credential.<host>.username".
+    const QString key = QStringLiteral("credential.%1.username").arg(host);
+    GitCommand command;
+    command.workDir = m_path;
+    command.write = true;
+    if (username.isEmpty())
+        command.args = {QStringLiteral("config"), QStringLiteral("--local"), QStringLiteral("--unset-all"), key};
+    else
+        command.args = {QStringLiteral("config"), QStringLiteral("--local"), key, username};
+    m_queue->run(command, this, [this, host, username](const GitResult &result) {
+        // Clearing a setting that was never made is not an error worth showing.
+        if (username.isEmpty())
+            m_statusText->setText(tr("This repository no longer has a fixed account for %1.").arg(QUrl(host).host()));
+        else if (result.ok())
+            m_statusText->setText(tr("This repository now signs in as %1 at %2.").arg(username, QUrl(host).host()));
+        else
+            m_statusText->setText(tr("Could not save the account choice."));
+    });
+}
+
 void RepoPage::showSidebarMenu(const QPoint &position)
 {
     QTreeWidgetItem *item = m_sidebar->itemAt(position);
@@ -1161,6 +1184,23 @@ void RepoPage::showSidebarMenu(const QPoint &position)
             });
         }
         break;
+    case SideRemote: {
+        // Which account git signs in with when it talks to this repository's hosts.
+        QMenu *accounts = menu.addMenu(tr("Sign in as"));
+        const QList<Account> known = m_accounts->accounts();
+        for (const Account &account : known) {
+            accounts->addAction(account.label(), this,
+                                [this, account] { useAccount(account.host, account.username); });
+        }
+        if (known.isEmpty())
+            accounts->addAction(tr("No accounts yet. Add one in Settings."))->setEnabled(false);
+        accounts->addSeparator();
+        accounts->addAction(tr("No fixed account"), this, [this, known] {
+            for (const Account &account : known)
+                useAccount(account.host, QString());
+        });
+        break;
+    }
     case SideRemoteBranch:
         menu.addAction(tr("Merge %1 into %2").arg(name, m_status.branch), this, [this, name] { merge(name); });
         break;

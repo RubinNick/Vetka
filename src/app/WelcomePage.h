@@ -6,7 +6,10 @@
 #include <QHash>
 #include <QWidget>
 
+class QComboBox;
 class QLabel;
+class QListWidget;
+class QListWidgetItem;
 class QLineEdit;
 class QListView;
 class QSortFilterProxyModel;
@@ -15,6 +18,8 @@ class QStandardItemModel;
 
 namespace vetka {
 
+class AccountStore;
+class HostingClient;
 class RepoQueue;
 class RepoRegistry;
 
@@ -23,7 +28,8 @@ class RepoRegistry;
 class WelcomePage : public QWidget {
     Q_OBJECT
 public:
-    WelcomePage(RepoRegistry *registry, const GitContext &context, const QString &gitDescription,
+    WelcomePage(RepoRegistry *registry, AccountStore *accounts, const GitContext &context,
+                const QString &gitDescription,
                 QWidget *parent = nullptr);
 
     // Reads branch and change counts again for every repository in the list.
@@ -34,6 +40,8 @@ signals:
     void openRepositoryRequested(const QString &folder);
     // The user wants to pick a folder to open.
     void browseRequested();
+    // The user wants to add or remove accounts.
+    void accountsRequested();
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -45,12 +53,21 @@ private:
     void scanFolder();
     void cloneRepository();
     void createRepository();
+    void fillAccountPicker();
+    void loadRemoteRepositories();
+    void cloneRemote(QListWidgetItem *item);
     void showContextMenu(const QPoint &position);
     void openIndex(const QModelIndex &index);
     void updateEmptyState();
 
     GitContext m_context;
     RepoRegistry *m_registry;
+    AccountStore *m_accounts;
+    HostingClient *m_hosting;
+    QComboBox *m_accountPicker;
+    QLineEdit *m_remoteSearch;
+    QListWidget *m_remoteList;
+    QLabel *m_remoteMessage;
     RepoQueue *m_queue;
     QStandardItemModel *m_model;
     QSortFilterProxyModel *m_proxy;

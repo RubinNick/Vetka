@@ -5,6 +5,7 @@
 #include "Theme.h"
 #include "WelcomePage.h"
 
+#include "core/Accounts.h"
 #include "core/RepoQueue.h"
 #include "core/RepoRegistry.h"
 #include "core/SshSettings.h"
@@ -51,7 +52,8 @@ MainWindow::MainWindow(QWidget *parent)
       m_pages(new QStackedWidget(this)),
       m_menu(new QMenu(this)),
       m_broker(new AskpassBroker(this)),
-      m_registry(new RepoRegistry(RepoRegistry::defaultFilePath(), this))
+      m_registry(new RepoRegistry(RepoRegistry::defaultFilePath(), this)),
+      m_accounts(new AccountStore(AccountStore::defaultFilePath(), this))
 {
     setWindowTitle(QStringLiteral("Vetka"));
     resize(1200, 760);
@@ -143,7 +145,7 @@ void MainWindow::buildMenu()
     addTheme(tr("&Dark"), Theme::Mode::Dark);
 
     QAction *settings =
-        m_menu->addAction(tr("&Settings…"), QKeySequence::Preferences, this, &MainWindow::showSettings);
+        m_menu->addAction(tr("&Settings…"), QKeySequence::Preferences, this, [this] { showSettings(); });
     settings->setMenuRole(QAction::PreferencesRole); // macOS moves it into the application menu
     m_menu->addSeparator();
     QAction *quit = m_menu->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
@@ -161,9 +163,11 @@ void MainWindow::buildMenu()
 #endif
 }
 
-void MainWindow::showSettings()
+void MainWindow::showSettings(bool accountsTab)
 {
-    SettingsDialog dialog(m_context.gitPath, this);
+    SettingsDialog dialog(m_context.gitPath, m_accounts, this);
+    if (accountsTab)
+        dialog.showAccounts();
     if (dialog.exec() != QDialog::Accepted)
         return;
     for (QAction *action : std::as_const(m_themeActions))
@@ -270,7 +274,8 @@ QString MainWindow::gitDescription() const
 
 void MainWindow::addWelcomeTab()
 {
-    auto *page = new WelcomePage(m_registry, m_context, gitDescription(), m_pages);
+    auto *page = new WelcomePage(m_registry, m_accounts, m_context, gitDescription(), m_pages);
+    connect(page, &WelcomePage::accountsRequested, this, [this] { showSettings(true); });
     connect(page, &WelcomePage::openRepositoryRequested, this, &MainWindow::openRepository);
     connect(page, &WelcomePage::browseRequested, this, &MainWindow::chooseRepository);
     m_tabs->setCurrentIndex(addPage(page, tr("New tab")));
@@ -322,8 +327,8 @@ void MainWindow::addRepoTab(const QString &root)
     // Reuse the current tab when it is a "New tab" page.
     const int current = m_tabs->currentIndex();
     QWidget *welcome = qobject_cast<WelcomePage *>(currentPage());
-    auto *page = new RepoPage(root, m_context, m_pages);
-    connect(page, &RepoPage::settingsRequested, this, &MainWindow::showSettings);
+    auto *page = new RepoPage(root, m_accounts, m_context, m_pages);
+    connect(page, &RepoPage::settingsRequested, this, [this] { showSettings(); });
     const int index = addPage(page, QDir(root).dirName(), welcome ? current : -1);
     m_tabs->setTabToolTip(index, QDir::toNativeSeparators(root));
     m_tabs->setCurrentIndex(index);

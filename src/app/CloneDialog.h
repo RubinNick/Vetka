@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/Accounts.h"
 #include "core/GitContext.h"
 
 #include <QDialog>
@@ -27,6 +28,10 @@ public:
     // "https://host/team/project.git" and "git@host:team/project.git" both give "project".
     static QString nameFromUrl(const QString &url);
 
+    void setUrl(const QString &url);
+    // Clone as this account and store the choice in the new repository's own settings.
+    void setAccount(const Account &account);
+
     void reject() override;
 
 private:
@@ -44,6 +49,7 @@ private:
     QPointer<GitOperation> m_operation;
     QString m_clonedPath;
     bool m_nameEdited = false;
+    Account m_account; // empty user name: no particular account
 };
 
 } // namespace vetka
