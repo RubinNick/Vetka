@@ -1,10 +1,12 @@
 #include "MainWindow.h"
 
 #include "RepoPage.h"
+#include "Theme.h"
 #include "WelcomePage.h"
 
 #include "core/RepoQueue.h"
 
+#include <QActionGroup>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
@@ -66,6 +68,19 @@ MainWindow::MainWindow(QWidget *parent)
     file->addAction(tr("&Open repository…"), QKeySequence::Open, this, &MainWindow::chooseRepository);
     file->addSeparator();
     file->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
+
+    QMenu *view = menuBar()->addMenu(tr("&View"));
+    QMenu *theme = view->addMenu(tr("&Theme"));
+    auto *themeGroup = new QActionGroup(this);
+    const auto addTheme = [&](const QString &label, Theme::Mode mode) {
+        QAction *action = theme->addAction(label, this, [mode] { Theme::setMode(mode); });
+        action->setCheckable(true);
+        action->setChecked(Theme::mode() == mode);
+        themeGroup->addAction(action);
+    };
+    addTheme(tr("&System"), Theme::Mode::System);
+    addTheme(tr("&Light"), Theme::Mode::Light);
+    addTheme(tr("&Dark"), Theme::Mode::Dark);
 
     addWelcomeTab();
 }

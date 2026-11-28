@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QIcon>
+#include <QSettings>
 
 int main(int argc, char *argv[])
 {
@@ -10,6 +11,9 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName(QStringLiteral("Vetka"));
     QApplication::setOrganizationName(QStringLiteral("Vetka"));
     QApplication::setApplicationVersion(QStringLiteral(VETKA_VERSION));
+
+    // Settings live in a plain text file on every system, not in the Windows registry.
+    QSettings::setDefaultFormat(QSettings::IniFormat);
 
     // Lets Linux desktops match the window to vetka.desktop and its icon.
     QGuiApplication::setDesktopFileName(QStringLiteral("vetka"));
@@ -19,7 +23,7 @@ int main(int argc, char *argv[])
         icon.addFile(QStringLiteral(":/icons/vetka-%1.png").arg(size), QSize(size, size));
     QApplication::setWindowIcon(icon);
 
-    vetka::Theme::apply(app);
+    vetka::Theme::init(app);
 
     vetka::MainWindow window;
     window.show();

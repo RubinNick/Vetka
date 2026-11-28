@@ -13,7 +13,8 @@ place, the everyday features are not there yet.
   changes run one at a time, reads run side by side, and anything can be cancelled.
 - Prompts from git and ssh (passwords, key passphrases, unknown host keys) arrive as dialogs
   in the app, through the small `vetka-askpass` helper.
-- A light and a dark theme that follow the system setting.
+- A light and a dark theme. View > Theme switches between System, Light and Dark, and the
+  choice is remembered.
 
 ## Requirements
 

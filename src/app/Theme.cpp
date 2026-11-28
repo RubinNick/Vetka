@@ -2,31 +2,104 @@
 
 #include <QApplication>
 #include <QPalette>
+#include <QSettings>
 #include <QStyleFactory>
 #include <QStyleHints>
 
 namespace vetka {
+
+namespace {
+
+const char SettingsKey[] = "appearance/theme";
+Theme::Mode s_mode = Theme::Mode::System;
+bool s_dark = false;
+// Remembered before Vetka sets its own colours, for Qt versions that cannot ask the system.
+bool s_systemDarkAtStart = false;
+
+Theme::Mode modeFromString(const QString &text)
+{
+    if (text == QLatin1String("light"))
+        return Theme::Mode::Light;
+    if (text == QLatin1String("dark"))
+        return Theme::Mode::Dark;
+    return Theme::Mode::System;
+}
+
+QString modeToString(Theme::Mode mode)
+{
+    switch (mode) {
+    case Theme::Mode::Light:
+        return QStringLiteral("light");
+    case Theme::Mode::Dark:
+        return QStringLiteral("dark");
+    case Theme::Mode::System:
+        break;
+    }
+    return QStringLiteral("system");
+}
+
+} // namespace
+
+void Theme::init(QApplication &app)
+{
+    const QPalette initial = QGuiApplication::palette();
+    s_systemDarkAtStart =
+        initial.color(QPalette::Window).lightness() < initial.color(QPalette::WindowText).lightness();
+
+    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    s_mode = modeFromString(QSettings().value(QLatin1String(SettingsKey)).toString());
+    applyMode(s_mode);
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    // The user switched the operating system between light and dark while Vetka is open.
+    QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &app, [] {
+        if (s_mode == Mode::System)
+            applyPalette(systemPrefersDark());
+    });
+#endif
+}
+
+Theme::Mode Theme::mode()
+{
+    return s_mode;
+}
+
+void Theme::setMode(Mode mode)
+{
+    s_mode = mode;
+    QSettings().setValue(QLatin1String(SettingsKey), modeToString(mode));
+    applyMode(mode);
+}
+
+bool Theme::isDark()
+{
+    return s_dark;
+}
 
 bool Theme::systemPrefersDark()
 {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
 #else
-    // Older Qt: guess from the default window colour.
-    const QPalette palette = QGuiApplication::palette();
-    return palette.color(QPalette::Window).lightness() < palette.color(QPalette::WindowText).lightness();
+    return s_systemDarkAtStart;
 #endif
 }
 
-void Theme::apply(QApplication &app)
+void Theme::applyMode(Mode mode)
 {
-    apply(app, systemPrefersDark());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    // Also switches the parts the system draws, such as the window title bar on Windows.
+    // "Unknown" hands the decision back to the operating system.
+    QGuiApplication::styleHints()->setColorScheme(mode == Mode::Dark    ? Qt::ColorScheme::Dark
+                                                  : mode == Mode::Light ? Qt::ColorScheme::Light
+                                                                        : Qt::ColorScheme::Unknown);
+#endif
+    applyPalette(mode == Mode::System ? systemPrefersDark() : mode == Mode::Dark);
 }
 
-void Theme::apply(QApplication &app, bool dark)
+void Theme::applyPalette(bool dark)
 {
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
-
+    s_dark = dark;
     const QColor accent = dark ? QColor(0x4f, 0xc0, 0x8a) : QColor(0x1c, 0x6b, 0x4c);
     QPalette p;
     if (dark) {
@@ -62,7 +135,7 @@ void Theme::apply(QApplication &app, bool dark)
     }
     p.setColor(QPalette::Highlight, accent);
     p.setColor(QPalette::Link, accent);
-    app.setPalette(p);
+    QApplication::setPalette(p);
 }
 
 } // namespace vetka
