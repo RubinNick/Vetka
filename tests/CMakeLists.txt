@@ -1,0 +1,12 @@
+function(vetka_test name)
+    add_executable(${name} ${name}.cpp)
+    target_link_libraries(${name} PRIVATE vetka_core Qt6::Test)
+    target_compile_definitions(${name} PRIVATE VETKA_ASKPASS_PATH="$<TARGET_FILE:vetka-askpass>")
+    add_dependencies(${name} vetka-askpass)
+    add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+vetka_test(tst_statusparser)
+vetka_test(tst_repoqueue)
+vetka_test(tst_askpass)
+vetka_test(tst_reporegistry)
