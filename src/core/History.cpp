@@ -94,6 +94,49 @@ QStringList searchArguments(SearchField field, const QString &text, int limit)
     return args;
 }
 
+namespace {
+
+// A merge commit has several parents, and git must be told against which one to compute "the
+// changes of the commit". "-m 1" picks the first parent: the branch that was merged into.
+QStringList mainlineOption(const Commit &commit)
+{
+    return commit.parents.size() > 1 ? QStringList{QStringLiteral("-m"), QStringLiteral("1")} : QStringList();
+}
+
+} // namespace
+
+QStringList cherryPickArguments(const Commit &commit)
+{
+    return QStringList{QStringLiteral("cherry-pick")} + mainlineOption(commit) + QStringList{commit.id};
+}
+
+QStringList revertArguments(const Commit &commit)
+{
+    // --no-edit: use git's standard message instead of opening a text editor.
+    return QStringList{QStringLiteral("revert"), QStringLiteral("--no-edit")} + mainlineOption(commit)
+           + QStringList{commit.id};
+}
+
+QStringList resetArguments(ResetMode mode, const QString &commitId)
+{
+    const QString option = mode == ResetMode::Soft ? QStringLiteral("--soft")
+                           : mode == ResetMode::Hard ? QStringLiteral("--hard") : QStringLiteral("--mixed");
+    return {QStringLiteral("reset"), option, commitId};
+}
+
+QStringList rebaseArguments(const QString &onto)
+{
+    return {QStringLiteral("rebase"), onto};
+}
+
+QStringList rebaseContinueArguments()
+{
+    // Git would open a text editor to confirm the commit message; "core.editor=true" replaces the
+    // editor with a program that does nothing, so the message is kept as it is.
+    return {QStringLiteral("-c"), QStringLiteral("core.editor=true"), QStringLiteral("rebase"),
+            QStringLiteral("--continue")};
+}
+
 QList<Commit> parseLog(const QByteArray &output)
 {
     QList<Commit> commits;
