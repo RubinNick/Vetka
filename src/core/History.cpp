@@ -137,6 +137,12 @@ QStringList rebaseContinueArguments()
             QStringLiteral("--continue")};
 }
 
+QStringList takeConflictSideArguments(bool ours, const QStringList &paths)
+{
+    return QStringList{QStringLiteral("checkout"), ours ? QStringLiteral("--ours") : QStringLiteral("--theirs"),
+                       QStringLiteral("--")} + paths;
+}
+
 QList<Commit> parseLog(const QByteArray &output)
 {
     QList<Commit> commits;
