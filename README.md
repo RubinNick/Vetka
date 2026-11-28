@@ -67,6 +67,7 @@ ctest --test-dir build --output-on-failure
 | `src/core` | All Git logic, no UI code: git runner, operation queue, parsers, prompt broker |
 | `src/app` | The Qt Widgets application |
 | `src/askpass` | Helper program that git and ssh start when they need an answer |
+| `resources` | App icon in every format, Windows resource file, Linux launcher entry |
 | `tests` | Tests that run real git against temporary repositories |
 
 ## Roadmap

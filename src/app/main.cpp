@@ -2,6 +2,7 @@
 #include "Theme.h"
 
 #include <QApplication>
+#include <QIcon>
 
 int main(int argc, char *argv[])
 {
@@ -9,6 +10,14 @@ int main(int argc, char *argv[])
     QApplication::setApplicationName(QStringLiteral("Vetka"));
     QApplication::setOrganizationName(QStringLiteral("Vetka"));
     QApplication::setApplicationVersion(QStringLiteral(VETKA_VERSION));
+
+    // Lets Linux desktops match the window to vetka.desktop and its icon.
+    QGuiApplication::setDesktopFileName(QStringLiteral("vetka"));
+
+    QIcon icon;
+    for (int size : {16, 24, 32, 48, 64, 128, 256, 512})
+        icon.addFile(QStringLiteral(":/icons/vetka-%1.png").arg(size), QSize(size, size));
+    QApplication::setWindowIcon(icon);
 
     vetka::Theme::apply(app);
 
