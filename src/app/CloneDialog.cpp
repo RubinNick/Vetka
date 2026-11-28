@@ -86,6 +86,16 @@ CloneDialog::CloneDialog(const GitContext &context, QWidget *parent)
     updateState();
 }
 
+void CloneDialog::setUrl(const QString &url)
+{
+    m_url->setText(url);
+}
+
+void CloneDialog::setAccount(const Account &account)
+{
+    m_account = account;
+}
+
 void CloneDialog::browse()
 {
     const QString folder =
@@ -123,8 +133,14 @@ void CloneDialog::startClone()
 
     GitCommand command;
     // "--" ends the options, so a URL can never be read as a git option.
-    command.args = {QStringLiteral("clone"), QStringLiteral("--progress"), QStringLiteral("--"),
-                    m_url->text().trimmed(), name};
+    command.args = {QStringLiteral("clone"), QStringLiteral("--progress")};
+    if (!m_account.username.isEmpty()) {
+        // "--config" both applies during the clone and is saved in the new repository, so later
+        // pushes and pulls there use the same account.
+        command.args << QStringLiteral("--config")
+                     << QStringLiteral("credential.%1.username=%2").arg(m_account.host, m_account.username);
+    }
+    command.args << QStringLiteral("--") << m_url->text().trimmed() << name;
     command.workDir = parentFolder;
     command.write = true;
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/Accounts.h"
 #include "core/SshSettings.h"
 
 #include <QDialog>
@@ -9,6 +10,7 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 class QRadioButton;
+class QTabWidget;
 class QTreeWidget;
 
 namespace vetka {
@@ -18,7 +20,10 @@ class SettingsDialog : public QDialog {
     Q_OBJECT
 public:
     // "gitPath" helps to find ssh-keygen next to Git for Windows.
-    explicit SettingsDialog(const QString &gitPath, QWidget *parent = nullptr);
+    SettingsDialog(const QString &gitPath, AccountStore *accounts, QWidget *parent = nullptr);
+
+    // Opens the dialog on the Accounts tab.
+    void showAccounts();
 
     // The SSH choice as saved when the dialog was accepted.
     SshConfig sshConfig() const { return m_ssh; }
@@ -29,12 +34,22 @@ private:
     QWidget *buildGeneralPage();
     QWidget *buildSshPage();
     QWidget *buildKeysPage();
+    QWidget *buildAccountsPage();
+    void reloadAccounts();
+    void addAccount();
+    void removeAccount();
     void updateSshFields();
     void reloadKeys();
     void copyPublicKey();
     void createKey();
 
     QString m_gitPath;
+    AccountStore *m_accounts;
+    QTabWidget *m_tabs;
+    QTreeWidget *m_accountList;
+    QPushButton *m_removeAccount;
+    QLabel *m_accountMessage;
+    QPushButton *m_enableStore;
     SshConfig m_ssh;
     QComboBox *m_theme;
     QRadioButton *m_systemSsh;

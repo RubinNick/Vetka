@@ -1,6 +1,7 @@
 #include "WelcomePage.h"
 
 #include "CloneDialog.h"
+#include "HostingClient.h"
 #include "Icons.h"
 #include "RepoListDelegate.h"
 
@@ -10,6 +11,7 @@
 #include "core/StatusParser.h"
 
 #include <QButtonGroup>
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
@@ -19,6 +21,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
@@ -33,11 +36,13 @@
 
 namespace vetka {
 
-WelcomePage::WelcomePage(RepoRegistry *registry, const GitContext &context,
+WelcomePage::WelcomePage(RepoRegistry *registry, AccountStore *accounts, const GitContext &context,
                          const QString &gitDescription, QWidget *parent)
     : QWidget(parent),
       m_context(context),
       m_registry(registry),
+      m_accounts(accounts),
+      m_hosting(new HostingClient(this)),
       m_queue(new RepoQueue(context, this)),
       m_model(new QStandardItemModel(this)),
       m_proxy(new QSortFilterProxyModel(this)),
@@ -178,25 +183,67 @@ WelcomePage::WelcomePage(RepoRegistry *registry, const GitContext &context,
 
     auto *remoteTitle = new QLabel(tr("Remote repositories"), this);
     remoteTitle->setFont(titleFont);
-    auto *remoteText = new QLabel(
-        tr("Repositories from your hosting accounts will be listed here once accounts are added to "
-           "Vetka. Until then, use Clone with the repository's URL."),
-        this);
-    remoteText->setEnabled(false);
-    remoteText->setWordWrap(true);
-    remoteText->setMaximumWidth(780);
+    m_accountPicker = new QComboBox(this);
+    m_accountPicker->setMinimumWidth(260);
+    auto *reload = new QPushButton(tr("Reload"), this);
+    reload->setObjectName(QStringLiteral("Tool"));
+    auto *manage = new QPushButton(tr("Accounts…"), this);
+    manage->setObjectName(QStringLiteral("Tool"));
+    connect(reload, &QPushButton::clicked, this, &WelcomePage::loadRemoteRepositories);
+    connect(manage, &QPushButton::clicked, this, &WelcomePage::accountsRequested);
+    connect(m_accountPicker, &QComboBox::activated, this, &WelcomePage::loadRemoteRepositories);
+    auto *accountRow = new QHBoxLayout;
+    accountRow->setSpacing(8);
+    accountRow->addWidget(m_accountPicker);
+    accountRow->addWidget(reload);
+    accountRow->addWidget(manage);
+    accountRow->addStretch(1);
+
+    m_remoteSearch = new QLineEdit(this);
+    m_remoteSearch->setObjectName(QStringLiteral("Search"));
+    m_remoteSearch->setPlaceholderText(tr("Search"));
+    m_remoteSearch->setClearButtonEnabled(true);
+    m_remoteSearch->setMaximumWidth(780);
+    m_remoteList = new QListWidget(this);
+    m_remoteList->setFrameShape(QFrame::NoFrame);
+    m_remoteList->setMaximumWidth(780);
+    m_remoteList->setSpacing(2);
+    m_remoteList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_remoteList->viewport()->setAutoFillBackground(false);
+    m_remoteMessage = new QLabel(this);
+    m_remoteMessage->setEnabled(false);
+    m_remoteMessage->setWordWrap(true);
+    m_remoteMessage->setMaximumWidth(780);
+    connect(m_remoteSearch, &QLineEdit::textChanged, this, [this](const QString &text) {
+        for (int i = 0; i < m_remoteList->count(); ++i) {
+            QListWidgetItem *item = m_remoteList->item(i);
+            item->setHidden(!item->text().contains(text, Qt::CaseInsensitive));
+        }
+    });
+    // Double-click or Enter on a repository starts cloning it.
+    connect(m_remoteList, &QListWidget::itemActivated, this, &WelcomePage::cloneRemote);
+
     auto *remoteBody = new QWidget(this);
     auto *remoteLayout = new QVBoxLayout(remoteBody);
     remoteLayout->setContentsMargins(56, 36, 56, 0);
     remoteLayout->setSpacing(14);
     remoteLayout->addWidget(remoteTitle);
-    remoteLayout->addWidget(remoteText);
-    remoteLayout->addStretch(1);
+    remoteLayout->addLayout(accountRow);
+    remoteLayout->addWidget(m_remoteSearch);
+    remoteLayout->addWidget(m_remoteMessage);
+    remoteLayout->addWidget(m_remoteList, 1);
+
+    connect(m_accounts, &AccountStore::changed, this, &WelcomePage::fillAccountPicker);
+    fillAccountPicker();
 
     auto *bodies = new QStackedWidget(this);
     bodies->addWidget(localBody);
     bodies->addWidget(remoteBody);
-    connect(source, &QButtonGroup::idClicked, bodies, &QStackedWidget::setCurrentIndex);
+    connect(source, &QButtonGroup::idClicked, this, [this, bodies](int index) {
+        bodies->setCurrentIndex(index);
+        if (index == 1 && m_remoteList->count() == 0)
+            loadRemoteRepositories();
+    });
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -320,6 +367,96 @@ void WelcomePage::setGitContext(const GitContext &context)
 void WelcomePage::cloneRepository()
 {
     CloneDialog dialog(m_context, this);
+    if (dialog.exec() == QDialog::Accepted)
+        emit openRepositoryRequested(dialog.clonedPath());
+}
+
+void WelcomePage::fillAccountPicker()
+{
+    const QString before = m_accountPicker->currentData().toString();
+    m_accountPicker->clear();
+    const QList<Account> accounts = m_accounts->accounts();
+    for (const Account &account : accounts) {
+        if (hosting::supportsApi(account.kind))
+            m_accountPicker->addItem(account.label(), account.id());
+    }
+    const int again = m_accountPicker->findData(before);
+    if (again >= 0)
+        m_accountPicker->setCurrentIndex(again);
+    m_accountPicker->setEnabled(m_accountPicker->count() > 0);
+    m_remoteList->clear();
+    if (m_accountPicker->count() == 0) {
+        m_remoteMessage->setText(tr("Add a GitHub, GitLab or Bitbucket account to see its repositories here. "
+                                    "Press \"Accounts…\" to add one."));
+        m_remoteMessage->setVisible(true);
+    } else if (isVisible()) {
+        loadRemoteRepositories();
+    }
+}
+
+void WelcomePage::loadRemoteRepositories()
+{
+    const QString id = m_accountPicker->currentData().toString();
+    Account chosen;
+    bool found = false;
+    const QList<Account> accounts = m_accounts->accounts();
+    for (const Account &account : accounts) {
+        if (account.id() == id) {
+            chosen = account;
+            found = true;
+        }
+    }
+    if (!found)
+        return;
+
+    m_remoteList->clear();
+    m_remoteMessage->setVisible(true);
+    const QString token = GitCredentials(m_context.gitPath).token(chosen);
+    if (token.isEmpty()) {
+        m_remoteMessage->setText(tr("No saved token was found for %1. Remove the account and add it again.")
+                                     .arg(chosen.label()));
+        return;
+    }
+    m_remoteMessage->setText(tr("Loading repositories of %1…").arg(chosen.label()));
+    m_hosting->listRepositories(chosen, token, [this, id](bool ok, const QList<RemoteRepo> &repos, const QString &error) {
+        if (m_accountPicker->currentData().toString() != id)
+            return; // another account was chosen while this answer was on its way
+        m_remoteList->clear();
+        if (!ok) {
+            m_remoteMessage->setText(error);
+            return;
+        }
+        for (const RemoteRepo &repo : repos) {
+            QString text = repo.fullName;
+            if (repo.isPrivate)
+                text += tr("   (private)");
+            if (!repo.description.isEmpty())
+                text += QLatin1Char('\n') + repo.description;
+            auto *item = new QListWidgetItem(text, m_remoteList);
+            item->setData(Qt::UserRole, repo.cloneUrl);
+            item->setData(Qt::UserRole + 1, id);
+            item->setToolTip(tr("Double-click to clone %1").arg(repo.cloneUrl));
+        }
+        m_remoteMessage->setVisible(repos.isEmpty());
+        m_remoteMessage->setText(tr("This account has no repositories yet."));
+        const QString filter = m_remoteSearch->text();
+        if (!filter.isEmpty())
+            emit m_remoteSearch->textChanged(filter);
+    });
+}
+
+void WelcomePage::cloneRemote(QListWidgetItem *item)
+{
+    const QString url = item->data(Qt::UserRole).toString();
+    const QString accountId = item->data(Qt::UserRole + 1).toString();
+    CloneDialog dialog(m_context, this);
+    dialog.setUrl(url);
+    // Clone as this account, and remember the choice inside the new repository.
+    const QList<Account> accounts = m_accounts->accounts();
+    for (const Account &account : accounts) {
+        if (account.id() == accountId)
+            dialog.setAccount(account);
+    }
     if (dialog.exec() == QDialog::Accepted)
         emit openRepositoryRequested(dialog.clonedPath());
 }

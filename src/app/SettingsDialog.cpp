@@ -1,5 +1,6 @@
 #include "SettingsDialog.h"
 
+#include "HostingClient.h"
 #include "Theme.h"
 
 #include <QApplication>
@@ -8,6 +9,7 @@
 #include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -38,14 +40,16 @@ QLabel *hint(const QString &text, QWidget *parent)
 
 } // namespace
 
-SettingsDialog::SettingsDialog(const QString &gitPath, QWidget *parent)
-    : QDialog(parent), m_gitPath(gitPath), m_ssh(SshConfig::load())
+SettingsDialog::SettingsDialog(const QString &gitPath, AccountStore *accounts, QWidget *parent)
+    : QDialog(parent), m_gitPath(gitPath), m_accounts(accounts), m_ssh(SshConfig::load())
 {
     setWindowTitle(tr("Settings"));
     setMinimumSize(620, 440);
 
     auto *tabs = new QTabWidget(this);
+    m_tabs = tabs;
     tabs->addTab(buildGeneralPage(), tr("General"));
+    tabs->addTab(buildAccountsPage(), tr("Accounts"));
     tabs->addTab(buildSshPage(), tr("SSH client"));
     tabs->addTab(buildKeysPage(), tr("SSH keys"));
 
@@ -71,6 +75,234 @@ QWidget *SettingsDialog::buildGeneralPage()
     form->setContentsMargins(16, 16, 16, 16);
     form->addRow(tr("Theme"), m_theme);
     return page;
+}
+
+void SettingsDialog::showAccounts()
+{
+    m_tabs->setCurrentIndex(1);
+}
+
+QWidget *SettingsDialog::buildAccountsPage()
+{
+    auto *page = new QWidget(this);
+    m_accountList = new QTreeWidget(page);
+    m_accountList->setRootIsDecorated(false);
+    m_accountList->setHeaderLabels({tr("User"), tr("Name"), tr("Host"), tr("Type")});
+    m_accountList->setColumnWidth(0, 140);
+    m_accountList->setColumnWidth(1, 150);
+    m_accountList->setColumnWidth(2, 170);
+
+    auto *add = new QPushButton(tr("Add account…"), page);
+    m_removeAccount = new QPushButton(tr("Remove"), page);
+    connect(add, &QPushButton::clicked, this, &SettingsDialog::addAccount);
+    connect(m_removeAccount, &QPushButton::clicked, this, &SettingsDialog::removeAccount);
+    connect(m_accountList, &QTreeWidget::itemSelectionChanged, this,
+            [this] { m_removeAccount->setEnabled(m_accountList->currentItem() != nullptr); });
+
+    m_accountMessage = hint(QString(), page);
+    m_enableStore = new QPushButton(tr("Let git remember tokens in a file"), page);
+    m_enableStore->setToolTip(tr("Runs: git config --global credential.helper store"));
+    connect(m_enableStore, &QPushButton::clicked, this, [this] {
+        const auto choice = QMessageBox::question(
+            this, tr("Remember tokens"),
+            tr("This turns on git's simple built-in store for your user account. Tokens are then saved "
+               "unencrypted in the file .git-credentials in your home folder.\n\nA keyring helper such as "
+               "libsecret or Git Credential Manager is safer if you can install one. Turn the simple store on?"));
+        if (choice != QMessageBox::Yes)
+            return;
+        QProcess::execute(m_gitPath, {QStringLiteral("config"), QStringLiteral("--global"),
+                                      QStringLiteral("credential.helper"), QStringLiteral("store")});
+        reloadAccounts();
+    });
+
+    auto *buttons = new QHBoxLayout;
+    buttons->addWidget(add);
+    buttons->addWidget(m_removeAccount);
+    buttons->addStretch(1);
+    buttons->addWidget(m_enableStore);
+
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(16, 16, 16, 16);
+    layout->addWidget(new QLabel(tr("Accounts at GitHub, GitLab, Bitbucket and other hosts:"), page));
+    layout->addWidget(m_accountList, 1);
+    layout->addLayout(buttons);
+    layout->addWidget(m_accountMessage);
+    reloadAccounts();
+    return page;
+}
+
+void SettingsDialog::reloadAccounts()
+{
+    m_accountList->clear();
+    const QList<Account> accounts = m_accounts->accounts();
+    for (const Account &account : accounts) {
+        const QString type = account.kind == Account::Kind::GitHub      ? QStringLiteral("GitHub")
+                             : account.kind == Account::Kind::GitLab    ? QStringLiteral("GitLab")
+                             : account.kind == Account::Kind::Bitbucket ? QStringLiteral("Bitbucket")
+                                                                        : tr("Other");
+        auto *item = new QTreeWidgetItem(m_accountList, {account.username, account.name, QUrl(account.host).host(), type});
+        item->setData(0, Qt::UserRole, account.id());
+    }
+    m_removeAccount->setEnabled(m_accountList->currentItem() != nullptr);
+
+    const QString helper = GitCredentials(m_gitPath).helper();
+    const bool canRemember = !helper.isEmpty();
+    m_enableStore->setVisible(!canRemember && !m_gitPath.isEmpty());
+    m_accountMessage->setText(canRemember
+                                  ? tr("Tokens are kept by git's credential helper (%1). Vetka's own files hold "
+                                       "no secrets.").arg(helper)
+                                  : tr("Git has no credential helper set up on this computer, so tokens cannot be "
+                                       "remembered yet."));
+}
+
+void SettingsDialog::removeAccount()
+{
+    const QTreeWidgetItem *item = m_accountList->currentItem();
+    if (!item)
+        return;
+    const QString id = item->data(0, Qt::UserRole).toString();
+    const QList<Account> accounts = m_accounts->accounts();
+    for (const Account &account : accounts) {
+        if (account.id() != id)
+            continue;
+        const auto choice = QMessageBox::question(this, tr("Remove account"),
+                                                  tr("Remove %1 and forget its token on this computer?").arg(account.label()));
+        if (choice != QMessageBox::Yes)
+            return;
+        GitCredentials(m_gitPath).erase(account);
+        m_accounts->remove(id);
+    }
+    reloadAccounts();
+}
+
+void SettingsDialog::addAccount()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Add account"));
+    dialog.setMinimumWidth(520);
+
+    auto *type = new QComboBox(&dialog);
+    type->addItem(QStringLiteral("GitHub"), static_cast<int>(Account::Kind::GitHub));
+    type->addItem(QStringLiteral("GitLab"), static_cast<int>(Account::Kind::GitLab));
+    type->addItem(QStringLiteral("Bitbucket"), static_cast<int>(Account::Kind::Bitbucket));
+    type->addItem(tr("Other host"), static_cast<int>(Account::Kind::Other));
+    auto *host = new QLineEdit(&dialog);
+    auto *login = new QLineEdit(&dialog);
+    auto *loginLabel = new QLabel(&dialog);
+    auto *token = new QLineEdit(&dialog);
+    token->setEchoMode(QLineEdit::Password);
+    auto *tokenLabel = new QLabel(&dialog);
+    auto *message = hint(QString(), &dialog);
+    message->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    QPushButton *add = buttons->addButton(tr("Add"), QDialogButtonBox::AcceptRole);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    auto *form = new QFormLayout;
+    form->addRow(tr("Type"), type);
+    form->addRow(tr("Host"), host);
+    form->addRow(loginLabel, login);
+    form->addRow(tokenLabel, token);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->addLayout(form);
+    layout->addWidget(message);
+    layout->addWidget(buttons);
+
+    const auto kindNow = [type] { return static_cast<Account::Kind>(type->currentData().toInt()); };
+    // Each host calls its tokens something else and makes them in a different place.
+    const auto adapt = [&] {
+        const Account::Kind kind = kindNow();
+        const bool needsLogin = kind == Account::Kind::Bitbucket || kind == Account::Kind::Other;
+        login->setVisible(needsLogin);
+        loginLabel->setVisible(needsLogin);
+        switch (kind) {
+        case Account::Kind::GitHub:
+            host->setText(QStringLiteral("https://github.com"));
+            tokenLabel->setText(tr("Personal access token"));
+            message->setText(tr("Create the token on GitHub under Settings > Developer settings > Personal "
+                                "access tokens. It needs the \"repo\" permission, and \"workflow\" if you push "
+                                "workflow files."));
+            break;
+        case Account::Kind::GitLab:
+            host->setText(QStringLiteral("https://gitlab.com"));
+            tokenLabel->setText(tr("Personal access token"));
+            message->setText(tr("Create the token in GitLab under Preferences > Access tokens, with the scopes "
+                                "\"read_api\" and \"write_repository\"."));
+            break;
+        case Account::Kind::Bitbucket:
+            host->setText(QStringLiteral("https://bitbucket.org"));
+            loginLabel->setText(tr("E-mail or user name"));
+            tokenLabel->setText(tr("API token or app password"));
+            message->setText(tr("With an Atlassian API token, type your Atlassian e-mail address. With an app "
+                                "password, type your Bitbucket user name. The token needs read access to your "
+                                "account and read and write access to repositories."));
+            break;
+        case Account::Kind::Other:
+            host->clear();
+            host->setPlaceholderText(QStringLiteral("https://git.example.com"));
+            loginLabel->setText(tr("User name"));
+            tokenLabel->setText(tr("Password or token"));
+            message->setText(tr("For any other git server reached over HTTPS. Vetka cannot check the sign-in "
+                                "here; git will report a wrong password on the first fetch or push."));
+            break;
+        }
+    };
+    connect(type, &QComboBox::currentIndexChanged, &dialog, adapt);
+    adapt();
+
+    HostingClient client;
+    connect(add, &QPushButton::clicked, &dialog, [&] {
+        Account draft;
+        draft.kind = kindNow();
+        draft.host = Account::normalizeHost(host->text());
+        const QString secret = token->text().trimmed();
+        if (draft.host.isEmpty() || secret.isEmpty() || (login->isVisible() && login->text().trimmed().isEmpty())) {
+            message->setText(tr("Fill in every field first."));
+            return;
+        }
+        const auto finish = [&](const Account &account) {
+            QString error;
+            if (!GitCredentials(m_gitPath).store(account, secret, &error)) {
+                message->setText(tr("Git could not save the token. %1").arg(error));
+                return;
+            }
+            m_accounts->add(account);
+            dialog.accept();
+        };
+
+        if (!hosting::supportsApi(draft.kind)) {
+            draft.username = login->text().trimmed();
+            finish(draft);
+            return;
+        }
+        if (draft.kind == Account::Kind::Bitbucket) {
+            draft.apiLogin = login->text().trimmed();
+            draft.username = draft.apiLogin; // replaced by the real user name from the host's answer
+        }
+        // Ask the host who this token belongs to, and wait here until it answers.
+        add->setEnabled(false);
+        message->setText(tr("Checking the token with %1…").arg(QUrl(draft.host).host()));
+        QEventLoop wait;
+        bool ok = false;
+        Account checked;
+        QString error;
+        client.verify(draft, secret, [&](bool success, const Account &account, const QString &problem) {
+            ok = success;
+            checked = account;
+            error = problem;
+            wait.quit();
+        });
+        wait.exec();
+        add->setEnabled(true);
+        if (!ok) {
+            message->setText(error);
+            return;
+        }
+        finish(checked);
+    });
+
+    if (dialog.exec() == QDialog::Accepted)
+        reloadAccounts();
 }
 
 QWidget *SettingsDialog::buildSshPage()

@@ -14,6 +14,7 @@ class QTabBar;
 
 namespace vetka {
 
+class AccountStore;
 class RepoRegistry;
 
 class MainWindow : public QMainWindow {
@@ -29,7 +30,7 @@ protected:
 
 private:
     void buildMenu();
-    void showSettings();
+    void showSettings(bool accountsTab = false);
     void addWelcomeTab();
     // Tabs and pages are kept together by storing the page inside its tab.
     int addPage(QWidget *page, const QString &title, int index = -1);
@@ -49,6 +50,7 @@ private:
     QList<QAction *> m_themeActions;
     AskpassBroker *m_broker;
     RepoRegistry *m_registry;
+    AccountStore *m_accounts;
     std::optional<GitInfo> m_git;
     GitContext m_context;
 };

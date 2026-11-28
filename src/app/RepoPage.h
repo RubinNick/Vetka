@@ -20,6 +20,7 @@ class QTreeWidgetItem;
 
 namespace vetka {
 
+class AccountStore;
 class GitOperation;
 class HistoryModel;
 class RepoQueue;
@@ -29,7 +30,7 @@ class RepoQueue;
 class RepoPage : public QWidget {
     Q_OBJECT
 public:
-    RepoPage(const QString &path, const GitContext &context, QWidget *parent = nullptr);
+    RepoPage(const QString &path, AccountStore *accounts, const GitContext &context, QWidget *parent = nullptr);
 
     QString path() const { return m_path; }
     // Reads status, branches and history again.
@@ -78,11 +79,14 @@ private:
     void stash();
     void merge(const QString &branch = QString());
     void createTag();
+    // Makes this repository sign in as the given account; an empty user name clears the choice.
+    void useAccount(const QString &host, const QString &username);
     void showSidebarMenu(const QPoint &position);
     // Asks "are you sure" for actions that lose work. Returns true when the user agrees.
     bool confirm(const QString &title, const QString &text, const QString &actionLabel);
 
     QString m_path;
+    AccountStore *m_accounts;
     RepoQueue *m_queue;
     StatusSummary m_status;
     QStringList m_localBranches;
