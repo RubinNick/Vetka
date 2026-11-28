@@ -1,0 +1,195 @@
+#include "History.h"
+
+namespace vetka {
+
+namespace {
+
+const char FieldSeparator = '\x1f';
+
+QList<RefLabel> parseDecoration(const QString &text)
+{
+    QList<RefLabel> refs;
+    if (text.isEmpty())
+        return refs;
+    QString current;
+    const QStringList parts = text.split(QStringLiteral(", "));
+    for (QString part : parts) {
+        RefLabel ref;
+        if (part.startsWith(QLatin1String("HEAD -> "))) {
+            part = part.mid(8);
+            ref.current = true;
+        }
+        if (part == QLatin1String("HEAD")) {
+            ref.kind = RefLabel::Kind::Head; // detached: HEAD points straight at the commit
+            ref.name = part;
+            ref.current = true;
+        } else if (part.startsWith(QLatin1String("tag: refs/tags/"))) {
+            ref.kind = RefLabel::Kind::Tag;
+            ref.name = part.mid(15);
+        } else if (part.startsWith(QLatin1String("refs/heads/"))) {
+            ref.kind = RefLabel::Kind::LocalBranch;
+            ref.name = part.mid(11);
+        } else if (part.startsWith(QLatin1String("refs/remotes/"))) {
+            ref.kind = RefLabel::Kind::RemoteBranch;
+            ref.name = part.mid(13);
+            if (ref.name.endsWith(QLatin1String("/HEAD")))
+                continue; // "origin/HEAD" only repeats the remote's default branch
+        } else {
+            continue; // stashes and other special names are not shown in the history
+        }
+        refs.append(ref);
+    }
+    return refs;
+}
+
+} // namespace
+
+QStringList logArguments(int limit)
+{
+    return {QStringLiteral("log"),
+            QStringLiteral("--all"),
+            QStringLiteral("--date-order"),
+            QStringLiteral("-n"),
+            QString::number(limit),
+            QStringLiteral("-z"),
+            QStringLiteral("--decorate=full"),
+            QStringLiteral("--format=%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s")};
+}
+
+QList<Commit> parseLog(const QByteArray &output)
+{
+    QList<Commit> commits;
+    const QList<QByteArray> records = output.split('\0');
+    for (const QByteArray &record : records) {
+        const QList<QByteArray> fields = record.split(FieldSeparator);
+        if (fields.size() < 6)
+            continue;
+        Commit commit;
+        commit.id = QString::fromLatin1(fields.at(0)).trimmed();
+        commit.parents = QString::fromLatin1(fields.at(1)).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        commit.author = QString::fromUtf8(fields.at(2));
+        commit.time = fields.at(3).toLongLong();
+        commit.refs = parseDecoration(QString::fromUtf8(fields.at(4)));
+        // A subject may itself contain the separator character; keep everything after field 5.
+        commit.subject = QString::fromUtf8(fields.mid(5).join(FieldSeparator));
+        commits.append(commit);
+    }
+    return commits;
+}
+
+QList<GraphRow> layoutGraph(const QList<Commit> &commits)
+{
+    // Each lane remembers which commit it is waiting for further down the list.
+    struct Lane {
+        QString waitingFor; // empty: the lane is free
+        int color = 0;
+    };
+    QList<Lane> lanes;
+    int nextColor = 0;
+
+    const auto freeLane = [&lanes]() {
+        for (int i = 0; i < lanes.size(); ++i) {
+            if (lanes.at(i).waitingFor.isEmpty())
+                return i;
+        }
+        lanes.append(Lane());
+        return static_cast<int>(lanes.size()) - 1;
+    };
+    const auto laneWaitingFor = [&lanes](const QString &id) {
+        for (int i = 0; i < lanes.size(); ++i) {
+            if (lanes.at(i).waitingFor == id)
+                return i;
+        }
+        return -1;
+    };
+
+    QList<GraphRow> rows;
+    rows.reserve(commits.size());
+    for (const Commit &commit : commits) {
+        GraphRow row;
+
+        // Upper half: lines arriving from the rows above.
+        int lane = laneWaitingFor(commit.id);
+        if (lane < 0) {
+            // Nothing above points here: this commit is the tip of a branch.
+            lane = freeLane();
+            lanes[lane].color = nextColor++;
+        }
+        row.lane = lane;
+        row.color = lanes.at(lane).color;
+        for (int i = 0; i < lanes.size(); ++i) {
+            const Lane &other = lanes.at(i);
+            if (i == lane || other.waitingFor.isEmpty())
+                continue;
+            if (other.waitingFor == commit.id)
+                row.lines.append({i, lane, other.color, true}); // a second child joins here
+            else
+                row.lines.append({i, i, other.color, true}); // an unrelated branch passes by
+        }
+        if (lanes.at(lane).waitingFor == commit.id)
+            row.lines.append({lane, lane, row.color, true});
+
+        // Lanes that were waiting for this commit are done.
+        for (Lane &other : lanes) {
+            if (other.waitingFor == commit.id)
+                other.waitingFor.clear();
+        }
+
+        // Lower half: unrelated branches continue, then the lines to this commit's parents.
+        for (int i = 0; i < lanes.size(); ++i) {
+            if (!lanes.at(i).waitingFor.isEmpty())
+                row.lines.append({i, i, lanes.at(i).color, false});
+        }
+        for (qsizetype p = 0; p < commit.parents.size(); ++p) {
+            const QString &parent = commit.parents.at(p);
+            int target = laneWaitingFor(parent);
+            // For the first parent the line prefers to go straight down. It only bends when a
+            // lane further left already leads to that parent.
+            if (target >= 0 && (p > 0 || target < lane)) {
+                // Another branch already leads to this parent: join it.
+                row.lines.append({lane, target, p == 0 ? row.color : lanes.at(target).color, false});
+                continue;
+            }
+            if (p == 0) {
+                target = lane; // the first parent continues straight down
+                lanes[target].color = row.color;
+            } else {
+                target = freeLane(); // a merged branch opens a lane of its own
+                lanes[target].color = nextColor++;
+            }
+            lanes[target].waitingFor = parent;
+            row.lines.append({lane, target, lanes.at(target).color, false});
+        }
+
+        // Free lanes at the right edge are dropped so the graph stays narrow.
+        while (!lanes.isEmpty() && lanes.last().waitingFor.isEmpty())
+            lanes.removeLast();
+
+        int width = lane + 1;
+        for (const GraphLine &line : std::as_const(row.lines))
+            width = qMax(width, qMax(line.from, line.to) + 1);
+        row.width = width;
+        rows.append(row);
+    }
+    return rows;
+}
+
+QList<ChangedFile> parseNameStatus(const QByteArray &output)
+{
+    QList<ChangedFile> files;
+    const QList<QByteArray> parts = output.split('\0');
+    for (qsizetype i = 0; i + 1 < parts.size(); ++i) {
+        const QByteArray status = parts.at(i).trimmed();
+        if (status.isEmpty())
+            continue;
+        const char letter = status.at(0);
+        // Renames and copies list the old path first, then the new one.
+        if ((letter == 'R' || letter == 'C') && i + 2 < parts.size())
+            ++i;
+        files.append({QLatin1Char(letter), QString::fromUtf8(parts.at(i + 1))});
+        ++i;
+    }
+    return files;
+}
+
+} // namespace vetka

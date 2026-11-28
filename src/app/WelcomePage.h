@@ -42,10 +42,13 @@ private:
     void requestStatus(const QString &path);
     void applyStatus(const QString &path, const GitResult &result);
     void scanFolder();
+    void cloneRepository();
+    void createRepository();
     void showContextMenu(const QPoint &position);
     void openIndex(const QModelIndex &index);
     void updateEmptyState();
 
+    GitContext m_context;
     RepoRegistry *m_registry;
     RepoQueue *m_queue;
     QStandardItemModel *m_model;

@@ -1,5 +1,6 @@
 #include "RepoListDelegate.h"
 
+#include "Icons.h"
 #include "Theme.h"
 
 #include <QApplication>
@@ -10,7 +11,9 @@ namespace vetka {
 
 namespace {
 
-constexpr int Margin = 12;
+constexpr int Margin = 10;
+constexpr int Badge = 28;
+constexpr int BadgeGap = 12;
 constexpr int RowGap = 5;
 constexpr int ChipPadX = 7;
 constexpr int ChipPadY = 2;
@@ -61,18 +64,27 @@ void RepoListDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opti
     QStyleOptionViewItem opt = option;
     initStyleOption(&opt, index);
     opt.text.clear();
-    const QWidget *widget = opt.widget;
-    QStyle *style = widget ? widget->style() : QApplication::style();
-    // Selection and hover background, drawn the same way as any other list.
-    style->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, painter, widget);
 
     const bool selected = opt.state & QStyle::State_Selected;
+    const bool hovered = opt.state & QStyle::State_MouseOver;
     const QPalette &palette = opt.palette;
-    const QColor ink = palette.color(selected ? QPalette::HighlightedText : QPalette::Text);
+    const QColor ink = palette.color(QPalette::Text);
     QColor quiet = ink;
     quiet.setAlphaF(0.62f);
     QColor chipFill = ink;
     chipFill.setAlphaF(0.12f);
+
+    // The row background: a soft green tint when selected, a faint one under the pointer.
+    if (selected || hovered) {
+        QColor back = selected ? Theme::accent() : ink;
+        back.setAlphaF(selected ? 0.20f : 0.06f);
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(back);
+        painter->drawRoundedRect(opt.rect.adjusted(0, 1, 0, -1), 6, 6);
+        painter->restore();
+    }
 
     const QString name = index.data(Qt::DisplayRole).toString();
     const QString path = QDir::toNativeSeparators(index.data(RepoListRole::Path).toString());
@@ -85,7 +97,11 @@ void RepoListDelegate::paint(QPainter *painter, const QStyleOptionViewItem &opti
     painter->setRenderHint(QPainter::Antialiasing);
     painter->setClipRect(opt.rect);
 
-    const QRect area = opt.rect.adjusted(Margin, Margin, -Margin, -Margin);
+    const QRect whole = opt.rect.adjusted(Margin + 2, Margin, -Margin, -Margin);
+    const QRectF badge(whole.left(), whole.center().y() - Badge / 2.0 + 0.5, Badge, Badge);
+    paintRepositoryBadge(painter, badge, Theme::isDark() ? QColor(0x2a, 0x7d, 0x5c) : QColor(0x1c, 0x6b, 0x4c),
+                         Qt::white);
+    const QRect area = whole.adjusted(Badge + BadgeGap, 0, 0, 0);
 
     // First line: the name, then how many files wait to be committed.
     const QFont big = nameFont(opt.font);

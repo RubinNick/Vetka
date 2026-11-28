@@ -1,5 +1,8 @@
 add_executable(vetka WIN32 MACOSX_BUNDLE
     main.cpp
+    CloneDialog.cpp CloneDialog.h
+    HistoryView.cpp HistoryView.h
+    Icons.cpp Icons.h
     MainWindow.cpp MainWindow.h
     RepoListDelegate.cpp RepoListDelegate.h
     RepoPage.cpp RepoPage.h

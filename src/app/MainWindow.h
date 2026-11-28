@@ -8,7 +8,9 @@
 
 #include <optional>
 
-class QTabWidget;
+class QMenu;
+class QStackedWidget;
+class QTabBar;
 
 namespace vetka {
 
@@ -26,7 +28,12 @@ protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
+    void buildMenu();
     void addWelcomeTab();
+    // Tabs and pages are kept together by storing the page inside its tab.
+    int addPage(QWidget *page, const QString &title, int index = -1);
+    QWidget *pageAt(int index) const;
+    QWidget *currentPage() const;
     void addRepoTab(const QString &root);
     void restoreSession();
     void saveSession() const;
@@ -35,7 +42,9 @@ private:
     void showPrompt(const PromptRequest &request);
     QString gitDescription() const;
 
-    QTabWidget *m_tabs;
+    QTabBar *m_tabs;
+    QStackedWidget *m_pages;
+    QMenu *m_menu;
     AskpassBroker *m_broker;
     RepoRegistry *m_registry;
     std::optional<GitInfo> m_git;

@@ -1,0 +1,981 @@
+#include "RepoPage.h"
+
+#include "HistoryView.h"
+#include "Theme.h"
+
+#include "core/GitOperation.h"
+#include "core/RepoQueue.h"
+
+#include <QDesktopServices>
+#include <QDir>
+#include <QFontDatabase>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QLabel>
+#include <QListWidget>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPainter>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QPushButton>
+#include <QShowEvent>
+#include <QSplitter>
+#include <QStandardPaths>
+#include <QStyledItemDelegate>
+#include <QTextBlock>
+#include <QToolButton>
+#include <QTreeView>
+#include <QTreeWidget>
+#include <QUrl>
+#include <QVBoxLayout>
+
+#include <memory>
+
+namespace vetka {
+
+namespace {
+
+constexpr int HistoryLimit = 2000;
+constexpr int DiffLineLimit = 5000;
+
+// Data kept on sidebar rows and file rows.
+enum Role {
+    KindRole = Qt::UserRole + 1, // sidebar: what the row is
+    NameRole,                    // sidebar: branch, tag or remote name; file lists: the path
+    LetterRole,                  // file lists: git's status letter
+    CommitRole,                  // sidebar: full ref name to find in the history
+};
+enum SideKind { SideHeader, SideFileStatus, SideHistory, SideSearch, SideBranch, SideTag, SideRemote, SideRemoteBranch, SideStash };
+
+QColor letterColor(QChar letter)
+{
+    const bool dark = Theme::isDark();
+    switch (letter.unicode()) {
+    case 'A': return dark ? QColor(0x7f, 0xe0, 0xb0) : QColor(0x17, 0x7a, 0x4f);
+    case 'D': return dark ? QColor(0xff, 0x8f, 0x8f) : QColor(0xb4, 0x23, 0x23);
+    case '?': return dark ? QColor(0xb7, 0xa8, 0xff) : QColor(0x5b, 0x45, 0xc4);
+    case 'U': return dark ? QColor(0xff, 0x8f, 0x8f) : QColor(0xb4, 0x23, 0x23);
+    default: return dark ? QColor(0xff, 0xcf, 0x80) : QColor(0x8a, 0x5a, 0x00);
+    }
+}
+
+// A file row: the status letter in its colour, then the path.
+class FileDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        size.setHeight(qMax(size.height(), 26));
+        return size;
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        const QString path = opt.text;
+        opt.text.clear();
+        opt.widget->style()->drawPrimitive(QStyle::PE_PanelItemViewItem, &opt, painter, opt.widget);
+
+        const QChar letter = index.data(LetterRole).toChar();
+        painter->save();
+        QFont bold = opt.font;
+        bold.setBold(true);
+        painter->setFont(bold);
+        painter->setPen(letterColor(letter));
+        const QRect letterRect(opt.rect.left() + 10, opt.rect.top(), 16, opt.rect.height());
+        painter->drawText(letterRect, Qt::AlignVCenter | Qt::AlignLeft, QString(letter));
+
+        painter->setFont(opt.font);
+        painter->setPen(opt.palette.color(opt.state & QStyle::State_Selected ? QPalette::HighlightedText
+                                                                              : QPalette::Text));
+        const QRect textRect = opt.rect.adjusted(30, 0, -6, 0);
+        painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
+                          opt.fontMetrics.elidedText(path, Qt::ElideMiddle, textRect.width()));
+        painter->restore();
+    }
+};
+
+QFrame *divider(QWidget *parent)
+{
+    auto *line = new QFrame(parent);
+    line->setObjectName(QStringLiteral("Divider"));
+    line->setFixedSize(1, 22);
+    return line;
+}
+
+QStringList selectedPaths(const QListWidget *list)
+{
+    QStringList paths;
+    const QList<QListWidgetItem *> items = list->selectedItems();
+    for (const QListWidgetItem *item : items)
+        paths << item->data(NameRole).toString();
+    return paths;
+}
+
+} // namespace
+
+RepoPage::RepoPage(const QString &path, const GitContext &context, QWidget *parent)
+    : QWidget(parent), m_path(path), m_queue(new RepoQueue(context, this)), m_model(new HistoryModel(this))
+{
+    // --- History table ----------------------------------------------------------------------
+    m_history = new QTreeView(this);
+    m_history->setObjectName(QStringLiteral("History"));
+    m_history->setModel(m_model);
+    m_history->setItemDelegate(new HistoryDelegate(m_history));
+    m_history->setRootIsDecorated(false);
+    m_history->setItemsExpandable(false);
+    m_history->setUniformRowHeights(true);
+    m_history->setAllColumnsShowFocus(true);
+    m_history->setFrameShape(QFrame::NoFrame);
+    m_history->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_history->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_history->header()->setStretchLastSection(false);
+    m_history->header()->setSectionResizeMode(HistoryModel::Description, QHeaderView::Stretch);
+    m_history->header()->setSectionsMovable(false);
+    m_history->header()->setDefaultAlignment(Qt::AlignCenter);
+    m_history->setColumnWidth(HistoryModel::Graph, 70);
+    m_history->setColumnWidth(HistoryModel::Date, 140);
+    m_history->setColumnWidth(HistoryModel::Author, 130);
+    m_history->setColumnWidth(HistoryModel::Hash, 80);
+    connect(m_history->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
+            [this] { onHistorySelection(); });
+
+    // --- Diff view --------------------------------------------------------------------------
+    m_diffTitle = new QLabel(this);
+    m_diffTitle->setObjectName(QStringLiteral("PanelTitle"));
+    m_diff = new QPlainTextEdit(this);
+    m_diff->setObjectName(QStringLiteral("Diff"));
+    m_diff->setReadOnly(true);
+    m_diff->setFrameShape(QFrame::NoFrame);
+    m_diff->setLineWrapMode(QPlainTextEdit::NoWrap);
+    m_diff->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    auto *diffPanel = new QWidget(this);
+    auto *diffLayout = new QVBoxLayout(diffPanel);
+    diffLayout->setContentsMargins(0, 0, 0, 0);
+    diffLayout->setSpacing(0);
+    diffLayout->addWidget(m_diffTitle);
+    diffLayout->addWidget(m_diff, 1);
+
+    // --- Commit message ---------------------------------------------------------------------
+    m_message = new QPlainTextEdit(this);
+    m_message->setObjectName(QStringLiteral("Message"));
+    m_message->setPlaceholderText(tr("Commit message"));
+    m_message->setFixedHeight(72);
+    m_message->setTabChangesFocus(true);
+    m_commitNow = new QPushButton(tr("Commit"), this);
+    m_commitNow->setObjectName(QStringLiteral("Primary"));
+    connect(m_commitNow, &QPushButton::clicked, this, &RepoPage::commit);
+    connect(m_message, &QPlainTextEdit::textChanged, this, [this] {
+        m_commitNow->setEnabled(m_status.staged > 0 && !m_message->toPlainText().trimmed().isEmpty());
+    });
+    m_commitBox = new QFrame(this);
+    m_commitBox->setObjectName(QStringLiteral("StatusStrip"));
+    auto *commitLayout = new QHBoxLayout(m_commitBox);
+    commitLayout->setContentsMargins(10, 8, 10, 8);
+    commitLayout->setSpacing(10);
+    commitLayout->addWidget(m_message, 1);
+    commitLayout->addWidget(m_commitNow, 0, Qt::AlignBottom);
+
+    // --- Putting it together ----------------------------------------------------------------
+    auto *lower = new QSplitter(Qt::Horizontal, this);
+    lower->addWidget(buildFilePanels());
+    lower->addWidget(diffPanel);
+    lower->setStretchFactor(0, 0);
+    lower->setStretchFactor(1, 1);
+    lower->setSizes({480, 520});
+    lower->setChildrenCollapsible(false);
+
+    auto *content = new QSplitter(Qt::Vertical, this);
+    content->addWidget(m_history);
+    content->addWidget(lower);
+    content->setStretchFactor(0, 3);
+    content->setStretchFactor(1, 2);
+    content->setSizes({340, 300});
+    content->setChildrenCollapsible(false);
+
+    auto *right = new QWidget(this);
+    auto *rightLayout = new QVBoxLayout(right);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    rightLayout->setSpacing(0);
+    rightLayout->addWidget(content, 1);
+    rightLayout->addWidget(m_commitBox);
+
+    auto *body = new QSplitter(Qt::Horizontal, this);
+    body->addWidget(buildSidebar());
+    body->addWidget(right);
+    body->setStretchFactor(0, 0);
+    body->setStretchFactor(1, 1);
+    body->setSizes({200, 1000});
+    body->setChildrenCollapsible(false);
+    for (QSplitter *splitter : {lower, content, body})
+        splitter->setHandleWidth(1);
+
+    m_statusText = new QLabel(this);
+    m_statusText->setEnabled(false);
+    m_cancel = new QToolButton(this);
+    m_cancel->setObjectName(QStringLiteral("Flat"));
+    m_cancel->setText(tr("Cancel"));
+    m_cancel->setVisible(false);
+    connect(m_cancel, &QToolButton::clicked, this, [this] {
+        if (m_running)
+            m_running->cancel();
+    });
+    auto *statusStrip = new QFrame(this);
+    statusStrip->setObjectName(QStringLiteral("StatusStrip"));
+    auto *statusLayout = new QHBoxLayout(statusStrip);
+    statusLayout->setContentsMargins(12, 3, 12, 3);
+    statusLayout->addWidget(m_statusText, 1);
+    statusLayout->addWidget(m_cancel);
+    statusStrip->setFixedHeight(30);
+
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(buildToolbar());
+    layout->addWidget(body, 1);
+    layout->addWidget(statusStrip);
+
+    setMode(Mode::History);
+    m_statusText->setText(QDir::toNativeSeparators(m_path));
+    // The first read happens when the tab is shown; see showEvent().
+}
+
+QWidget *RepoPage::buildToolbar()
+{
+    m_branchPicker = new QToolButton(this);
+    m_branchPicker->setObjectName(QStringLiteral("Picker"));
+    m_branchPicker->setPopupMode(QToolButton::InstantPopup);
+    m_branchPicker->setMinimumWidth(190);
+    m_branchPicker->setToolTip(tr("Switch to another branch"));
+    auto *branchMenu = new QMenu(m_branchPicker);
+    m_branchPicker->setMenu(branchMenu);
+    // The list is filled each time it opens, so it is always up to date.
+    connect(branchMenu, &QMenu::aboutToShow, this, [this, branchMenu] {
+        branchMenu->clear();
+        for (const QString &branch : std::as_const(m_localBranches)) {
+            QAction *action = branchMenu->addAction(branch, this, [this, branch] { checkout(branch); });
+            action->setCheckable(true);
+            action->setChecked(branch == m_status.branch);
+        }
+        branchMenu->addSeparator();
+        branchMenu->addAction(tr("New branch…"), this, &RepoPage::createBranch);
+    });
+
+    const auto tool = [this](const QString &text, const QString &tip) {
+        auto *button = new QPushButton(text, this);
+        button->setObjectName(QStringLiteral("Tool"));
+        button->setToolTip(tip);
+        return button;
+    };
+    m_commitButton = tool(tr("Commit"), tr("Review changed files and commit them"));
+    m_commitButton->setObjectName(QStringLiteral("Primary"));
+    m_pullButton = tool(tr("↓ Pull"), tr("Download new commits and bring this branch up to date"));
+    m_pushButton = tool(tr("↑ Push"), tr("Upload this branch's new commits"));
+    QPushButton *fetch = tool(tr("Fetch"), tr("Download new commits without changing your files"));
+    connect(m_commitButton, &QPushButton::clicked, this, [this] {
+        setMode(Mode::FileStatus);
+        m_message->setFocus();
+    });
+    connect(m_pullButton, &QPushButton::clicked, this,
+            [this] { runWrite({QStringLiteral("pull"), QStringLiteral("--progress")}, tr("Pull")); });
+    connect(m_pushButton, &QPushButton::clicked, this, &RepoPage::push);
+    connect(fetch, &QPushButton::clicked, this, [this] {
+        runWrite({QStringLiteral("fetch"), QStringLiteral("--all"), QStringLiteral("--prune"),
+                  QStringLiteral("--progress")},
+                 tr("Fetch"));
+    });
+
+    const auto flat = [this](const QString &text, const QString &tip) {
+        auto *button = new QToolButton(this);
+        button->setObjectName(QStringLiteral("Flat"));
+        button->setText(text);
+        button->setToolTip(tip);
+        return button;
+    };
+    const QString later = tr("Not built yet. Planned for a later milestone.");
+    QToolButton *branch = flat(tr("Branch"), tr("Create a new branch here"));
+    QToolButton *merge = flat(tr("Merge"), later);
+    QToolButton *stash = flat(tr("Stash"), later);
+    QToolButton *discard = flat(tr("Discard"), later);
+    QToolButton *tag = flat(tr("Tag"), later);
+    QToolButton *terminal = flat(tr("Terminal"), tr("Open a terminal in the repository folder"));
+    QToolButton *explorer = flat(tr("Explorer"), tr("Show the repository folder in the file manager"));
+    QToolButton *settings = flat(tr("Settings"), later);
+    for (QToolButton *button : {merge, stash, discard, tag, settings})
+        button->setEnabled(false);
+    connect(branch, &QToolButton::clicked, this, &RepoPage::createBranch);
+    connect(terminal, &QToolButton::clicked, this, &RepoPage::openTerminal);
+    connect(explorer, &QToolButton::clicked, this,
+            [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(m_path)); });
+
+    auto *strip = new QFrame(this);
+    strip->setObjectName(QStringLiteral("ToolStrip"));
+    auto *layout = new QHBoxLayout(strip);
+    layout->setContentsMargins(12, 7, 12, 7);
+    layout->setSpacing(8);
+    layout->addWidget(m_branchPicker);
+    layout->addWidget(m_commitButton);
+    layout->addWidget(m_pullButton);
+    layout->addWidget(m_pushButton);
+    layout->addWidget(fetch);
+    layout->addWidget(divider(this));
+    for (QToolButton *button : {branch, merge, stash, discard, tag})
+        layout->addWidget(button);
+    layout->addStretch(1);
+    for (QToolButton *button : {terminal, explorer, settings})
+        layout->addWidget(button);
+    return strip;
+}
+
+QWidget *RepoPage::buildSidebar()
+{
+    m_sidebar = new QTreeWidget(this);
+    m_sidebar->setObjectName(QStringLiteral("Side"));
+    m_sidebar->setHeaderHidden(true);
+    m_sidebar->setRootIsDecorated(false);
+    m_sidebar->setItemsExpandable(false);
+    m_sidebar->setIndentation(14);
+    m_sidebar->setFrameShape(QFrame::NoFrame);
+    m_sidebar->setMinimumWidth(160);
+    m_sidebar->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    connect(m_sidebar, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item) { sidebarClicked(item); });
+    connect(m_sidebar, &QTreeWidget::itemDoubleClicked, this,
+            [this](QTreeWidgetItem *item) { sidebarActivated(item); });
+    return m_sidebar;
+}
+
+QWidget *RepoPage::buildFilePanels()
+{
+    const auto header = [this](QLabel *&title, QPushButton *&button) {
+        auto *bar = new QFrame(this);
+        bar->setObjectName(QStringLiteral("PanelHeader"));
+        title = new QLabel(bar);
+        button = new QPushButton(bar);
+        button->setObjectName(QStringLiteral("Small"));
+        auto *layout = new QHBoxLayout(bar);
+        layout->setContentsMargins(10, 4, 8, 4);
+        layout->addWidget(title, 1);
+        layout->addWidget(button);
+        return bar;
+    };
+    const auto fileList = [this]() {
+        auto *list = new QListWidget(this);
+        list->setObjectName(QStringLiteral("Files"));
+        list->setFrameShape(QFrame::NoFrame);
+        list->setItemDelegate(new FileDelegate(list));
+        list->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        return list;
+    };
+
+    QPushButton *secondButton = nullptr;
+    QWidget *firstHeader = header(m_firstTitle, m_firstButton);
+    m_secondHeader = header(m_secondTitle, secondButton);
+    m_firstButton->setText(tr("Unstage all"));
+    secondButton->setText(tr("Stage all"));
+    m_firstList = fileList();
+    m_secondList = fileList();
+
+    connect(m_firstButton, &QPushButton::clicked, this,
+            [this] { runWrite({QStringLiteral("reset"), QStringLiteral("-q")}, tr("Unstage all")); });
+    connect(secondButton, &QPushButton::clicked, this,
+            [this] { runWrite({QStringLiteral("add"), QStringLiteral("-A")}, tr("Stage all")); });
+    // Double-click moves a file to the other list; a single click shows what changed in it.
+    connect(m_firstList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        if (m_showingWorkingCopy)
+            unstagePaths({item->data(NameRole).toString()});
+    });
+    connect(m_secondList, &QListWidget::itemDoubleClicked, this,
+            [this](QListWidgetItem *item) { stagePaths({item->data(NameRole).toString()}); });
+    connect(m_firstList, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
+        if (item)
+            showFileDiff(m_firstList);
+    });
+    connect(m_secondList, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
+        if (item)
+            showFileDiff(m_secondList);
+    });
+    connect(m_firstList, &QListWidget::itemClicked, this, [this] { showFileDiff(m_firstList); });
+    connect(m_secondList, &QListWidget::itemClicked, this, [this] { showFileDiff(m_secondList); });
+
+    // Right-click: stage or unstage everything that is selected.
+    m_firstList->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_secondList->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_firstList, &QListWidget::customContextMenuRequested, this, [this](const QPoint &position) {
+        if (!m_showingWorkingCopy || m_firstList->selectedItems().isEmpty())
+            return;
+        QMenu menu(this);
+        menu.addAction(tr("Unstage selected"), this, [this] { unstagePaths(selectedPaths(m_firstList)); });
+        menu.exec(m_firstList->viewport()->mapToGlobal(position));
+    });
+    connect(m_secondList, &QListWidget::customContextMenuRequested, this, [this](const QPoint &position) {
+        if (m_secondList->selectedItems().isEmpty())
+            return;
+        QMenu menu(this);
+        menu.addAction(tr("Stage selected"), this, [this] { stagePaths(selectedPaths(m_secondList)); });
+        menu.exec(m_secondList->viewport()->mapToGlobal(position));
+    });
+
+    auto *panel = new QWidget(this);
+    panel->setMinimumWidth(260);
+    auto *layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(firstHeader);
+    layout->addWidget(m_firstList, 1);
+    layout->addWidget(m_secondHeader);
+    layout->addWidget(m_secondList, 1);
+    return panel;
+}
+
+void RepoPage::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    // Coming back to this tab: files may have changed in the meantime.
+    if (!event->spontaneous())
+        refresh();
+}
+
+// --- Reading the repository ---------------------------------------------------------------------
+
+void RepoPage::refresh()
+{
+    GitCommand status;
+    status.args = statusArguments();
+    status.workDir = m_path;
+    m_queue->run(status, this, [this](const GitResult &result) { onStatus(result); });
+
+    // Branches, remotes and stashes are three small reads; the sidebar is rebuilt when all
+    // three have answered.
+    struct Parts {
+        GitResult refs, remotes, stashes;
+        int remaining = 3;
+    };
+    auto parts = std::make_shared<Parts>();
+    const auto done = [this, parts] {
+        if (--parts->remaining == 0)
+            onRefs(parts->refs, parts->remotes, parts->stashes);
+    };
+    GitCommand refs;
+    refs.workDir = m_path;
+    refs.args = {QStringLiteral("for-each-ref"), QStringLiteral("--format=%(refname)"),
+                 QStringLiteral("refs/heads"), QStringLiteral("refs/remotes"), QStringLiteral("refs/tags")};
+    m_queue->run(refs, this, [parts, done](const GitResult &result) {
+        parts->refs = result;
+        done();
+    });
+    GitCommand remotes;
+    remotes.workDir = m_path;
+    remotes.args = {QStringLiteral("remote")};
+    m_queue->run(remotes, this, [parts, done](const GitResult &result) {
+        parts->remotes = result;
+        done();
+    });
+    GitCommand stashes;
+    stashes.workDir = m_path;
+    stashes.args = {QStringLiteral("stash"), QStringLiteral("list"), QStringLiteral("--format=%gd: %gs")};
+    m_queue->run(stashes, this, [parts, done](const GitResult &result) {
+        parts->stashes = result;
+        done();
+    });
+}
+
+void RepoPage::onStatus(const GitResult &result)
+{
+    if (!result.ok()) {
+        m_statusText->setText(tr("Could not read the repository: %1").arg(QString::fromUtf8(result.err).trimmed()));
+        return;
+    }
+    m_status = parseStatus(result.out);
+
+    const QString branch = m_status.detached() ? tr("detached %1").arg(m_status.headCommit.left(8))
+                                               : m_status.branch;
+    m_branchPicker->setText(QStringLiteral("⑂  %1   ▾").arg(branch));
+    const int pending = m_status.pending();
+    m_commitButton->setText(pending > 0 ? tr("Commit  (%1)").arg(pending) : tr("Commit"));
+    m_pushButton->setText(m_status.ahead > 0 ? tr("↑ Push  (%1)").arg(m_status.ahead) : tr("↑ Push"));
+    m_pullButton->setText(m_status.behind > 0 ? tr("↓ Pull  (%1)").arg(m_status.behind) : tr("↓ Pull"));
+    if (m_fileStatusItem)
+        m_fileStatusItem->setText(0, pending > 0 ? tr("File status  (%1)").arg(pending) : tr("File status"));
+    m_commitNow->setEnabled(m_status.staged > 0 && !m_message->toPlainText().trimmed().isEmpty());
+
+    if (m_showingWorkingCopy)
+        fillWorkingLists();
+
+    // The history depends on the status: it decides whether "Uncommitted changes" is shown.
+    GitCommand log;
+    log.args = logArguments(HistoryLimit);
+    log.workDir = m_path;
+    m_queue->run(log, this, [this](const GitResult &logResult) { onLog(logResult); });
+}
+
+void RepoPage::onLog(const GitResult &result)
+{
+    // A brand-new repository has no commits and "git log" fails; that is simply an empty list.
+    const QList<Commit> commits = result.ok() ? parseLog(result.out) : QList<Commit>();
+    const QString wanted = m_selectedCommit;
+    m_model->setHistory(commits, m_status.pending());
+    m_history->setColumnWidth(HistoryModel::Graph,
+                              qBound(60, 2 * HistoryDelegate::GraphMargin
+                                             + m_model->graphWidth() * HistoryDelegate::LaneWidth,
+                                     220));
+
+    // Put the selection back where it was; a fresh page starts on the first row.
+    int row = wanted.isEmpty() ? -1 : m_model->rowOfCommit(wanted);
+    if (row < 0 && m_model->rowCount() > 0)
+        row = 0;
+    if (row >= 0)
+        m_history->setCurrentIndex(m_model->index(row, 0));
+    else
+        showWorkingCopy();
+    if (m_mode == Mode::FileStatus && !m_showingWorkingCopy)
+        showWorkingCopy();
+}
+
+void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const GitResult &stashes)
+{
+    QStringList branches, tags, remoteBranches;
+    const QStringList names = QString::fromUtf8(refs.out).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString &name : names) {
+        if (name.startsWith(QLatin1String("refs/heads/")))
+            branches << name.mid(11);
+        else if (name.startsWith(QLatin1String("refs/tags/")))
+            tags << name.mid(10);
+        else if (name.startsWith(QLatin1String("refs/remotes/")) && !name.endsWith(QLatin1String("/HEAD")))
+            remoteBranches << name.mid(13);
+    }
+    m_localBranches = branches;
+    m_remotes = QString::fromUtf8(remotes.out).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    const QStringList stashList = QString::fromUtf8(stashes.out).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+
+    m_sidebar->clear();
+    QFont headerFont = m_sidebar->font();
+    headerFont.setPointSizeF(headerFont.pointSizeF() * 0.85);
+    headerFont.setBold(true);
+    headerFont.setLetterSpacing(QFont::PercentageSpacing, 106);
+    const auto section = [&](const QString &title) {
+        auto *item = new QTreeWidgetItem(m_sidebar, {title});
+        item->setData(0, KindRole, SideHeader);
+        item->setFlags(Qt::ItemIsEnabled); // a heading cannot be selected
+        item->setFont(0, headerFont);
+        item->setForeground(0, palette().color(QPalette::PlaceholderText));
+        return item;
+    };
+    const auto entry = [](QTreeWidgetItem *parent, const QString &text, SideKind kind, const QString &name = {}) {
+        auto *item = new QTreeWidgetItem(parent, {text});
+        item->setData(0, KindRole, kind);
+        item->setData(0, NameRole, name);
+        item->setToolTip(0, name);
+        return item;
+    };
+
+    QTreeWidgetItem *workspace = section(tr("WORKSPACE"));
+    const int pending = m_status.pending();
+    m_fileStatusItem = entry(workspace, pending > 0 ? tr("File status  (%1)").arg(pending) : tr("File status"),
+                             SideFileStatus);
+    m_historyItem = entry(workspace, tr("History"), SideHistory);
+    QTreeWidgetItem *search = entry(workspace, tr("Search"), SideSearch);
+    search->setDisabled(true);
+    search->setToolTip(0, tr("Not built yet. Planned for a later milestone."));
+
+    QTreeWidgetItem *branchSection = section(tr("BRANCHES"));
+    for (const QString &branch : std::as_const(branches)) {
+        const bool current = branch == m_status.branch;
+        QTreeWidgetItem *item = entry(branchSection, current ? QStringLiteral("● ") + branch : branch,
+                                      SideBranch, branch);
+        if (current) {
+            QFont bold = m_sidebar->font();
+            bold.setBold(true);
+            item->setFont(0, bold);
+        }
+    }
+    QTreeWidgetItem *tagSection = section(tr("TAGS"));
+    for (const QString &tag : std::as_const(tags))
+        entry(tagSection, tag, SideTag, tag);
+    QTreeWidgetItem *remoteSection = section(tr("REMOTES"));
+    for (const QString &remote : std::as_const(m_remotes)) {
+        QTreeWidgetItem *remoteItem = entry(remoteSection, remote, SideRemote, remote);
+        for (const QString &branch : std::as_const(remoteBranches)) {
+            if (branch.startsWith(remote + QLatin1Char('/')))
+                entry(remoteItem, branch.mid(remote.size() + 1), SideRemoteBranch, branch);
+        }
+    }
+    QTreeWidgetItem *stashSection = section(tr("STASHES"));
+    for (const QString &stash : stashList)
+        entry(stashSection, stash, SideStash, stash);
+
+    m_sidebar->expandAll();
+    m_sidebar->setCurrentItem(m_mode == Mode::FileStatus ? m_fileStatusItem : m_historyItem);
+}
+
+// --- What the lower half shows ------------------------------------------------------------------
+
+void RepoPage::setMode(Mode mode)
+{
+    m_mode = mode;
+    m_history->setVisible(mode == Mode::History);
+    if (mode == Mode::FileStatus)
+        showWorkingCopy();
+    else
+        onHistorySelection();
+    if (QTreeWidgetItem *item = mode == Mode::FileStatus ? m_fileStatusItem : m_historyItem)
+        m_sidebar->setCurrentItem(item);
+}
+
+void RepoPage::onHistorySelection()
+{
+    if (m_mode != Mode::History)
+        return;
+    const QModelIndex current = m_history->currentIndex();
+    if (!current.isValid())
+        return;
+    if (const Commit *commit = m_model->commitAt(current.row())) {
+        m_selectedCommit = commit->id;
+        showCommit(*commit);
+    } else {
+        m_selectedCommit.clear();
+        showWorkingCopy();
+    }
+}
+
+void RepoPage::showWorkingCopy()
+{
+    m_showingWorkingCopy = true;
+    m_shownCommit.clear();
+    m_firstButton->setVisible(true);
+    m_secondHeader->setVisible(true);
+    m_secondList->setVisible(true);
+    m_commitBox->setVisible(true);
+    fillWorkingLists();
+}
+
+void RepoPage::fillWorkingLists()
+{
+    // Remember what was selected so a refresh does not make the diff jump away.
+    const QString key = m_diffKey;
+    m_firstList->clear();
+    m_secondList->clear();
+    for (const StatusEntry &file : std::as_const(m_status.files)) {
+        if (file.staged()) {
+            auto *item = new QListWidgetItem(QDir::toNativeSeparators(file.path), m_firstList);
+            item->setData(NameRole, file.path);
+            item->setData(LetterRole, file.index);
+        }
+        if (file.unstaged()) {
+            auto *item = new QListWidgetItem(QDir::toNativeSeparators(file.path), m_secondList);
+            item->setData(NameRole, file.path);
+            item->setData(LetterRole, file.work);
+        }
+    }
+    m_firstTitle->setText(tr("Staged files  (%1)").arg(m_firstList->count()));
+    m_secondTitle->setText(tr("Unstaged files  (%1)").arg(m_secondList->count()));
+    m_firstButton->setEnabled(m_firstList->count() > 0);
+
+    // Select the same file again, or the first one there is.
+    QListWidget *list = key.startsWith(QLatin1String("staged:")) ? m_firstList : m_secondList;
+    QListWidgetItem *again = nullptr;
+    const QString path = key.section(QLatin1Char(':'), 1);
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->data(NameRole).toString() == path)
+            again = list->item(i);
+    }
+    m_diffKey.clear();
+    if (again) {
+        list->setCurrentItem(again);
+    } else if (m_secondList->count() > 0) {
+        m_secondList->setCurrentRow(0);
+    } else if (m_firstList->count() > 0) {
+        m_firstList->setCurrentRow(0);
+    } else {
+        m_diffTitle->setText(tr("Nothing to commit"));
+        setDiffText(QString());
+    }
+}
+
+void RepoPage::showCommit(const Commit &commit)
+{
+    if (!m_showingWorkingCopy && m_shownCommit == commit.id)
+        return;
+    m_showingWorkingCopy = false;
+    m_shownCommit = commit.id;
+    m_diffKey.clear();
+    m_firstButton->setVisible(false);
+    m_secondHeader->setVisible(false);
+    m_secondList->setVisible(false);
+    m_commitBox->setVisible(false);
+    m_firstList->clear();
+    m_firstTitle->setText(tr("Files changed"));
+    m_diffTitle->setText(commit.subject);
+    setDiffText(QString());
+
+    GitCommand command;
+    command.workDir = m_path;
+    // For a merge, compare with the branch that was merged into.
+    command.args = {QStringLiteral("show"), QStringLiteral("--format="), QStringLiteral("--name-status"),
+                    QStringLiteral("-z"), QStringLiteral("--diff-merges=first-parent"), commit.id};
+    const QString id = commit.id;
+    m_queue->run(command, this, [this, id](const GitResult &result) {
+        if (m_shownCommit != id || m_showingWorkingCopy)
+            return; // the user moved on while git was working
+        const QList<ChangedFile> files = parseNameStatus(result.out);
+        for (const ChangedFile &file : files) {
+            auto *item = new QListWidgetItem(QDir::toNativeSeparators(file.path), m_firstList);
+            item->setData(NameRole, file.path);
+            item->setData(LetterRole, file.status);
+        }
+        m_firstTitle->setText(tr("Files changed  (%1)").arg(files.size()));
+        if (m_firstList->count() > 0)
+            m_firstList->setCurrentRow(0);
+    });
+}
+
+void RepoPage::showFileDiff(QListWidget *list)
+{
+    const QListWidgetItem *item = list->currentItem();
+    if (!item)
+        return;
+    const QString path = item->data(NameRole).toString();
+    const bool first = list == m_firstList;
+    // Only one of the two lists shows a selection at a time.
+    QListWidget *other = first ? m_secondList : m_firstList;
+    if (m_showingWorkingCopy && !other->selectedItems().isEmpty()) {
+        const QSignalBlocker blocker(other);
+        other->clearSelection();
+        other->setCurrentItem(nullptr);
+    }
+
+    const QString key = (m_showingWorkingCopy ? (first ? QStringLiteral("staged:") : QStringLiteral("work:"))
+                                              : m_shownCommit + QLatin1Char(':'))
+                        + path;
+    if (key == m_diffKey)
+        return;
+    m_diffKey = key;
+    m_diffTitle->setText(QDir::toNativeSeparators(path));
+
+    GitCommand command;
+    command.workDir = m_path;
+    bool exitOneIsFine = false;
+    if (!m_showingWorkingCopy) {
+        command.args = {QStringLiteral("show"), QStringLiteral("--format="),
+                        QStringLiteral("--diff-merges=first-parent"), m_shownCommit, QStringLiteral("--"), path};
+    } else if (first) {
+        command.args = {QStringLiteral("diff"), QStringLiteral("--cached"), QStringLiteral("--"), path};
+    } else if (item->data(LetterRole).toChar() == QLatin1Char('?')) {
+        // A file git does not know yet: compare it with "nothing" to show its whole content.
+        command.args = {QStringLiteral("diff"), QStringLiteral("--no-index"), QStringLiteral("--"),
+                        QStringLiteral("/dev/null"), path};
+        exitOneIsFine = true; // with --no-index, exit code 1 only means "there are differences"
+    } else {
+        command.args = {QStringLiteral("diff"), QStringLiteral("--"), path};
+    }
+    m_queue->run(command, this, [this, key, exitOneIsFine](const GitResult &result) {
+        if (key != m_diffKey)
+            return;
+        if (result.ok() || (exitOneIsFine && result.exitCode == 1))
+            setDiffText(QString::fromUtf8(result.out));
+        else
+            setDiffText(QString::fromUtf8(result.err));
+    });
+}
+
+void RepoPage::setDiffText(const QString &text)
+{
+    // Skip git's technical header and start at the first changed block.
+    QString shown = text;
+    const qsizetype firstHunk = shown.indexOf(QLatin1String("\n@@"));
+    if (shown.startsWith(QLatin1String("@@")))
+        ;
+    else if (firstHunk >= 0)
+        shown = shown.mid(firstHunk + 1);
+
+    QStringList lines = shown.split(QLatin1Char('\n'));
+    if (lines.size() > DiffLineLimit) {
+        lines = lines.mid(0, DiffLineLimit);
+        lines << tr("… the rest of this file's changes is not shown (more than %1 lines).").arg(DiffLineLimit);
+    }
+    m_diff->setPlainText(lines.join(QLatin1Char('\n')));
+
+    // Colour whole lines: green for added, red for removed, blue for block headers.
+    const bool dark = Theme::isDark();
+    QList<QTextEdit::ExtraSelection> marks;
+    for (QTextBlock block = m_diff->document()->begin(); block.isValid(); block = block.next()) {
+        const QString line = block.text();
+        QColor back, ink;
+        if (line.startsWith(QLatin1String("@@"))) {
+            back = dark ? QColor(0x1c, 0x25, 0x30) : QColor(0xea, 0xf1, 0xfa);
+            ink = dark ? QColor(0x8f, 0xa6, 0xc4) : QColor(0x44, 0x60, 0x8a);
+        } else if (line.startsWith(QLatin1Char('+'))) {
+            back = dark ? QColor(0x17, 0x30, 0x1f) : QColor(0xe3, 0xf6, 0xea);
+            ink = dark ? QColor(0xc5, 0xf0, 0xd3) : QColor(0x14, 0x53, 0x2d);
+        } else if (line.startsWith(QLatin1Char('-'))) {
+            back = dark ? QColor(0x3a, 0x1c, 0x1f) : QColor(0xfd, 0xe8, 0xe8);
+            ink = dark ? QColor(0xff, 0xd0, 0xd0) : QColor(0x7f, 0x1d, 0x1d);
+        } else {
+            continue;
+        }
+        QTextEdit::ExtraSelection mark;
+        mark.cursor = QTextCursor(block);
+        mark.format.setBackground(back);
+        mark.format.setForeground(ink);
+        mark.format.setProperty(QTextFormat::FullWidthSelection, true);
+        marks.append(mark);
+    }
+    m_diff->setExtraSelections(marks);
+}
+
+// --- Changing the repository --------------------------------------------------------------------
+
+void RepoPage::runWrite(const QStringList &args, const QString &what, const QByteArray &stdinData)
+{
+    GitCommand command;
+    command.args = args;
+    command.workDir = m_path;
+    command.write = true;
+    command.stdinData = stdinData;
+
+    m_statusText->setText(tr("%1…").arg(what));
+    GitOperation *operation = m_queue->run(command);
+    m_running = operation;
+    m_cancel->setVisible(true);
+    connect(operation, &GitOperation::progress, this,
+            [this, what](const QString &line) { m_statusText->setText(what + QStringLiteral(": ") + line); });
+    connect(operation, &GitOperation::finished, this, [this, what](const GitResult &result) {
+        m_cancel->setVisible(false);
+        if (result.ok()) {
+            m_statusText->setText(tr("%1: done").arg(what));
+        } else if (result.cancelled) {
+            m_statusText->setText(tr("%1: cancelled").arg(what));
+        } else {
+            m_statusText->setText(tr("%1: failed").arg(what));
+            const QString error = QString::fromUtf8(result.err).trimmed();
+            QMessageBox::warning(this, what, error.isEmpty() ? tr("Git reported an error.") : error.right(1200));
+        }
+        refresh();
+    });
+}
+
+void RepoPage::stagePaths(const QStringList &paths)
+{
+    if (paths.isEmpty())
+        return;
+    // "--" ends the options, so a file name can never be read as a git option.
+    runWrite(QStringList{QStringLiteral("add"), QStringLiteral("-A"), QStringLiteral("--")} + paths, tr("Stage"));
+}
+
+void RepoPage::unstagePaths(const QStringList &paths)
+{
+    if (paths.isEmpty())
+        return;
+    runWrite(QStringList{QStringLiteral("reset"), QStringLiteral("-q"), QStringLiteral("--")} + paths,
+             tr("Unstage"));
+}
+
+void RepoPage::commit()
+{
+    const QString message = m_message->toPlainText().trimmed();
+    if (message.isEmpty() || m_status.staged == 0)
+        return;
+    // The message goes to git through its input, so any characters are safe.
+    GitCommand command;
+    command.args = {QStringLiteral("commit"), QStringLiteral("-F"), QStringLiteral("-")};
+    command.workDir = m_path;
+    command.write = true;
+    command.stdinData = message.toUtf8();
+
+    m_statusText->setText(tr("Commit…"));
+    m_commitNow->setEnabled(false);
+    m_queue->run(command, this, [this](const GitResult &result) {
+        if (result.ok()) {
+            m_message->clear();
+            m_statusText->setText(tr("Commit: done"));
+            m_selectedCommit.clear();
+        } else {
+            m_statusText->setText(tr("Commit: failed"));
+            const QString error = QString::fromUtf8(result.err + result.out).trimmed();
+            QMessageBox::warning(this, tr("Commit"), error.right(1200));
+        }
+        refresh();
+    });
+}
+
+void RepoPage::push()
+{
+    if (m_status.detached()) {
+        QMessageBox::information(this, tr("Push"), tr("Switch to a branch first; a detached commit cannot be pushed."));
+        return;
+    }
+    QStringList args{QStringLiteral("push"), QStringLiteral("--progress")};
+    if (m_status.upstream.isEmpty()) {
+        // First push of this branch: tell git where it goes and remember that for next time.
+        if (m_remotes.isEmpty()) {
+            QMessageBox::information(this, tr("Push"), tr("This repository has no remote to push to yet."));
+            return;
+        }
+        const QString remote = m_remotes.contains(QStringLiteral("origin")) ? QStringLiteral("origin")
+                                                                            : m_remotes.first();
+        args << QStringLiteral("--set-upstream") << remote << m_status.branch;
+    }
+    runWrite(args, tr("Push"));
+}
+
+void RepoPage::createBranch()
+{
+    bool accepted = false;
+    const QString name =
+        QInputDialog::getText(this, tr("New branch"), tr("Branch name"), QLineEdit::Normal, QString(), &accepted)
+            .trimmed();
+    if (accepted && !name.isEmpty())
+        runWrite({QStringLiteral("switch"), QStringLiteral("-c"), name}, tr("New branch"));
+}
+
+void RepoPage::checkout(const QString &branch)
+{
+    if (branch != m_status.branch)
+        runWrite({QStringLiteral("switch"), branch}, tr("Switch to %1").arg(branch));
+}
+
+void RepoPage::sidebarClicked(QTreeWidgetItem *item)
+{
+    switch (item->data(0, KindRole).toInt()) {
+    case SideFileStatus:
+        setMode(Mode::FileStatus);
+        break;
+    case SideHistory:
+        setMode(Mode::History);
+        break;
+    default:
+        break;
+    }
+}
+
+void RepoPage::sidebarActivated(QTreeWidgetItem *item)
+{
+    // Double-click on a branch checks it out.
+    if (item->data(0, KindRole).toInt() == SideBranch)
+        checkout(item->data(0, NameRole).toString());
+}
+
+void RepoPage::openTerminal()
+{
+#if defined(Q_OS_WIN)
+    QProcess::startDetached(QStringLiteral("cmd.exe"),
+                            {QStringLiteral("/c"), QStringLiteral("start"), QStringLiteral("cmd.exe")}, m_path);
+#elif defined(Q_OS_MACOS)
+    QProcess::startDetached(QStringLiteral("open"), {QStringLiteral("-a"), QStringLiteral("Terminal"), m_path});
+#else
+    for (const char *name : {"x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "xterm"}) {
+        const QString program = QStandardPaths::findExecutable(QLatin1String(name));
+        if (!program.isEmpty() && QProcess::startDetached(program, {}, m_path))
+            return;
+    }
+    QMessageBox::information(this, tr("Terminal"), tr("No terminal program was found."));
+#endif
+}
+
+} // namespace vetka

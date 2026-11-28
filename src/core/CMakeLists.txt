@@ -6,6 +6,7 @@ add_library(vetka_core STATIC
     GitExecutable.cpp GitExecutable.h
     GitOperation.cpp GitOperation.h
     GitTypes.h
+    History.cpp History.h
     RepoQueue.cpp RepoQueue.h
     RepoRegistry.cpp RepoRegistry.h
     RepoScanner.cpp RepoScanner.h

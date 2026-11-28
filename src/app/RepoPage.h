@@ -1,0 +1,107 @@
+#pragma once
+
+#include "core/GitContext.h"
+#include "core/GitTypes.h"
+#include "core/History.h"
+#include "core/StatusParser.h"
+
+#include <QPointer>
+#include <QWidget>
+
+class QLabel;
+class QListWidget;
+class QListWidgetItem;
+class QPlainTextEdit;
+class QPushButton;
+class QToolButton;
+class QTreeView;
+class QTreeWidget;
+class QTreeWidgetItem;
+
+namespace vetka {
+
+class GitOperation;
+class HistoryModel;
+class RepoQueue;
+
+// One repository tab: toolbar, sidebar with branches, the history graph, and below it the
+// changed files with their differences.
+class RepoPage : public QWidget {
+    Q_OBJECT
+public:
+    RepoPage(const QString &path, const GitContext &context, QWidget *parent = nullptr);
+
+    QString path() const { return m_path; }
+    // Reads status, branches and history again.
+    void refresh();
+
+protected:
+    void showEvent(QShowEvent *event) override;
+
+private:
+    enum class Mode { History, FileStatus };
+
+    QWidget *buildToolbar();
+    QWidget *buildSidebar();
+    QWidget *buildFilePanels();
+
+    void setMode(Mode mode);
+    void onStatus(const GitResult &result);
+    void onRefs(const GitResult &refs, const GitResult &remotes, const GitResult &stashes);
+    void onLog(const GitResult &result);
+    void onHistorySelection();
+    void showWorkingCopy();
+    void showCommit(const Commit &commit);
+    void fillWorkingLists();
+    void showFileDiff(QListWidget *list);
+    void setDiffText(const QString &text);
+
+    // Runs a git command that changes something, reports failure, then refreshes.
+    void runWrite(const QStringList &args, const QString &what, const QByteArray &stdinData = {});
+    void stagePaths(const QStringList &paths);
+    void unstagePaths(const QStringList &paths);
+    void commit();
+    void push();
+    void createBranch();
+    void checkout(const QString &branch);
+    void sidebarActivated(QTreeWidgetItem *item);
+    void sidebarClicked(QTreeWidgetItem *item);
+    void openTerminal();
+
+    QString m_path;
+    RepoQueue *m_queue;
+    StatusSummary m_status;
+    QStringList m_localBranches;
+    QStringList m_remotes;
+    Mode m_mode = Mode::History;
+    bool m_showingWorkingCopy = false;
+    QString m_shownCommit;    // the commit whose files are listed, when not the working copy
+    QString m_selectedCommit; // kept across refreshes
+    QString m_diffKey;        // which file the diff view shows now
+    QPointer<GitOperation> m_running;
+
+    HistoryModel *m_model;
+    QToolButton *m_branchPicker;
+    QPushButton *m_commitButton;
+    QPushButton *m_pushButton;
+    QPushButton *m_pullButton;
+    QTreeWidget *m_sidebar;
+    QTreeWidgetItem *m_fileStatusItem = nullptr;
+    QTreeWidgetItem *m_historyItem = nullptr;
+    QTreeView *m_history;
+    QLabel *m_firstTitle;
+    QPushButton *m_firstButton;
+    QListWidget *m_firstList; // staged files, or the files of the selected commit
+    QWidget *m_secondHeader;
+    QLabel *m_secondTitle;
+    QListWidget *m_secondList; // unstaged files
+    QLabel *m_diffTitle;
+    QPlainTextEdit *m_diff;
+    QWidget *m_commitBox;
+    QPlainTextEdit *m_message;
+    QPushButton *m_commitNow;
+    QLabel *m_statusText;
+    QToolButton *m_cancel;
+};
+
+} // namespace vetka

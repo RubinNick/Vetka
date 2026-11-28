@@ -1,5 +1,7 @@
 #include "WelcomePage.h"
 
+#include "CloneDialog.h"
+#include "Icons.h"
 #include "RepoListDelegate.h"
 
 #include "core/RepoQueue.h"
@@ -7,6 +9,7 @@
 #include "core/RepoScanner.h"
 #include "core/StatusParser.h"
 
+#include <QButtonGroup>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
@@ -17,10 +20,13 @@
 #include <QLineEdit>
 #include <QListView>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSortFilterProxyModel>
+#include <QStackedWidget>
 #include <QStandardItemModel>
+#include <QToolButton>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QtConcurrentRun>
@@ -30,6 +36,7 @@ namespace vetka {
 WelcomePage::WelcomePage(RepoRegistry *registry, const GitContext &context,
                          const QString &gitDescription, QWidget *parent)
     : QWidget(parent),
+      m_context(context),
       m_registry(registry),
       m_queue(new RepoQueue(context, this)),
       m_model(new QStandardItemModel(this)),
@@ -42,26 +49,79 @@ WelcomePage::WelcomePage(RepoRegistry *registry, const GitContext &context,
     titleFont.setWeight(QFont::Light);
     title->setFont(titleFont);
 
-    auto *add = new QPushButton(tr("Add existing…"), this);
-    add->setToolTip(tr("Add a repository folder from this computer"));
-    auto *scan = new QPushButton(tr("Scan folder…"), this);
-    scan->setToolTip(tr("Find every repository below a folder"));
-    auto *refresh = new QPushButton(tr("Refresh"), this);
-    connect(add, &QPushButton::clicked, this, &WelcomePage::browseRequested);
-    connect(scan, &QPushButton::clicked, this, &WelcomePage::scanFolder);
-    connect(refresh, &QPushButton::clicked, this, &WelcomePage::refreshStatuses);
+    // --- The slim toolbar -------------------------------------------------------------------
+    const auto segment = [this](const QString &text, const char *name) {
+        auto *button = new QToolButton(this);
+        button->setObjectName(QLatin1String(name));
+        button->setText(text);
+        button->setCheckable(true);
+        return button;
+    };
+    QToolButton *local = segment(tr("Local"), "SegLeft");
+    QToolButton *remote = segment(tr("Remote"), "SegRight");
+    local->setChecked(true);
+    auto *source = new QButtonGroup(this); // only one of the two can be pressed
+    source->addButton(local, 0);
+    source->addButton(remote, 1);
 
-    auto *buttons = new QHBoxLayout;
-    buttons->setSpacing(8);
-    buttons->addWidget(add);
-    buttons->addWidget(scan);
-    buttons->addWidget(refresh);
-    buttons->addStretch(1);
+    const auto tool = [this](const QString &text, Glyph glyph, const QString &tip) {
+        auto *button = new QPushButton(lineIcon(glyph), text, this);
+        button->setObjectName(QStringLiteral("Tool"));
+        button->setToolTip(tip);
+        return button;
+    };
+    QPushButton *clone = tool(tr("Clone"), Glyph::Clone, tr("Download a repository from a URL"));
+    QPushButton *add = tool(tr("Add"), Glyph::Add, tr("Add a repository folder from this computer"));
+    QPushButton *create = tool(tr("Create"), Glyph::Create, tr("Start a new repository in a folder"));
+    clone->setEnabled(m_hasGit);
+    create->setEnabled(m_hasGit);
+    connect(clone, &QPushButton::clicked, this, &WelcomePage::cloneRepository);
+    connect(add, &QPushButton::clicked, this, &WelcomePage::browseRequested);
+    connect(create, &QPushButton::clicked, this, &WelcomePage::createRepository);
+
+    const auto flat = [this](const QString &text, Glyph glyph, const QString &tip) {
+        auto *button = new QToolButton(this);
+        button->setObjectName(QStringLiteral("Flat"));
+        button->setText(text);
+        button->setIcon(lineIcon(glyph));
+        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        button->setToolTip(tip);
+        return button;
+    };
+    QToolButton *refresh = flat(tr("Refresh"), Glyph::Refresh, tr("Read branches and changes again"));
+    QToolButton *scan = flat(tr("Scan folder"), Glyph::Scan, tr("Find every repository below a folder"));
+    connect(refresh, &QToolButton::clicked, this, &WelcomePage::refreshStatuses);
+    connect(scan, &QToolButton::clicked, this, &WelcomePage::scanFolder);
+
+    auto *divider = new QFrame(this);
+    divider->setObjectName(QStringLiteral("Divider"));
+    divider->setFixedSize(1, 22);
+
+    auto *strip = new QFrame(this);
+    strip->setObjectName(QStringLiteral("ToolStrip"));
+    auto *stripLayout = new QHBoxLayout(strip);
+    stripLayout->setContentsMargins(12, 7, 12, 7);
+    stripLayout->setSpacing(8);
+    auto *segments = new QHBoxLayout;
+    segments->setSpacing(0);
+    segments->addWidget(local);
+    segments->addWidget(remote);
+    stripLayout->addLayout(segments);
+    stripLayout->addSpacing(6);
+    stripLayout->addWidget(divider);
+    stripLayout->addSpacing(6);
+    stripLayout->addWidget(clone);
+    stripLayout->addWidget(add);
+    stripLayout->addWidget(create);
+    stripLayout->addStretch(1);
+    stripLayout->addWidget(refresh);
+    stripLayout->addWidget(scan);
 
     m_search = new QLineEdit(this);
+    m_search->setObjectName(QStringLiteral("Search"));
     m_search->setPlaceholderText(tr("Search"));
     m_search->setClearButtonEnabled(true);
-    m_search->setMaximumWidth(720);
+    m_search->setMaximumWidth(780);
 
     m_proxy->setSourceModel(m_model);
     m_proxy->setFilterRole(RepoListRole::FilterText);
@@ -83,7 +143,7 @@ WelcomePage::WelcomePage(RepoRegistry *registry, const GitContext &context,
     m_list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_list->setContextMenuPolicy(Qt::CustomContextMenu);
     m_list->viewport()->setAutoFillBackground(false);
-    m_list->setMaximumWidth(960);
+    m_list->setMaximumWidth(780);
     // "activated" covers double-click and the Enter key.
     connect(m_list, &QListView::activated, this, &WelcomePage::openIndex);
     connect(m_list, &QListView::customContextMenuRequested, this, &WelcomePage::showContextMenu);
@@ -100,16 +160,50 @@ WelcomePage::WelcomePage(RepoRegistry *registry, const GitContext &context,
 
     m_message = new QLabel(gitDescription, this);
     m_message->setEnabled(false);
+    auto *status = new QFrame(this);
+    status->setObjectName(QStringLiteral("StatusStrip"));
+    auto *statusLayout = new QHBoxLayout(status);
+    statusLayout->setContentsMargins(12, 6, 12, 6);
+    statusLayout->addWidget(m_message);
+
+    // --- The two bodies: repositories on this computer, and on hosting services -------------
+    auto *localBody = new QWidget(this);
+    auto *localLayout = new QVBoxLayout(localBody);
+    localLayout->setContentsMargins(56, 36, 56, 0);
+    localLayout->setSpacing(14);
+    localLayout->addWidget(title);
+    localLayout->addWidget(m_search);
+    localLayout->addWidget(m_empty, 1);
+    localLayout->addWidget(m_list, 1);
+
+    auto *remoteTitle = new QLabel(tr("Remote repositories"), this);
+    remoteTitle->setFont(titleFont);
+    auto *remoteText = new QLabel(
+        tr("Repositories from your hosting accounts will be listed here once accounts are added to "
+           "Vetka. Until then, use Clone with the repository's URL."),
+        this);
+    remoteText->setEnabled(false);
+    remoteText->setWordWrap(true);
+    remoteText->setMaximumWidth(780);
+    auto *remoteBody = new QWidget(this);
+    auto *remoteLayout = new QVBoxLayout(remoteBody);
+    remoteLayout->setContentsMargins(56, 36, 56, 0);
+    remoteLayout->setSpacing(14);
+    remoteLayout->addWidget(remoteTitle);
+    remoteLayout->addWidget(remoteText);
+    remoteLayout->addStretch(1);
+
+    auto *bodies = new QStackedWidget(this);
+    bodies->addWidget(localBody);
+    bodies->addWidget(remoteBody);
+    connect(source, &QButtonGroup::idClicked, bodies, &QStackedWidget::setCurrentIndex);
 
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(48, 36, 48, 16);
-    layout->setSpacing(12);
-    layout->addWidget(title);
-    layout->addLayout(buttons);
-    layout->addWidget(m_search);
-    layout->addWidget(m_empty, 1);
-    layout->addWidget(m_list, 1);
-    layout->addWidget(m_message);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(strip);
+    layout->addWidget(bodies, 1);
+    layout->addWidget(status);
 
     connect(m_registry, &RepoRegistry::changed, this, &WelcomePage::rebuild);
     rebuild();
@@ -215,6 +309,38 @@ void WelcomePage::scanFolder()
         watcher->deleteLater();
     });
     watcher->setFuture(QtConcurrent::run([folder] { return RepoScanner::scan(folder); }));
+}
+
+void WelcomePage::cloneRepository()
+{
+    CloneDialog dialog(m_context, this);
+    if (dialog.exec() == QDialog::Accepted)
+        emit openRepositoryRequested(dialog.clonedPath());
+}
+
+void WelcomePage::createRepository()
+{
+    const QString folder = QFileDialog::getExistingDirectory(this, tr("Folder for the new repository"));
+    if (folder.isEmpty())
+        return;
+    if (RepoScanner::isRepository(folder)) {
+        emit openRepositoryRequested(folder); // already a repository: just open it
+        return;
+    }
+
+    GitCommand command;
+    command.args = {QStringLiteral("init")};
+    command.workDir = folder;
+    command.write = true;
+    m_queue->run(command, this, [this, folder](const GitResult &result) {
+        if (result.ok()) {
+            emit openRepositoryRequested(folder);
+            return;
+        }
+        QMessageBox::warning(this, tr("Create repository"),
+                             tr("Could not create a repository in %1.\n\n%2")
+                                 .arg(QDir::toNativeSeparators(folder), QString::fromUtf8(result.err).trimmed()));
+    });
 }
 
 void WelcomePage::openIndex(const QModelIndex &index)
