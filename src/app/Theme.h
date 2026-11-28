@@ -1,5 +1,8 @@
 #pragma once
 
+#include <QColor>
+#include <QString>
+
 class QApplication;
 
 namespace vetka {
@@ -24,9 +27,15 @@ public:
     static bool isDark();
     static bool systemPrefersDark();
 
+    // The green used for the selected item, the Commit button and links.
+    static QColor accent();
+    // The line between panels.
+    static QColor border();
+
 private:
     static void applyMode(Mode mode);
     static void applyPalette(bool dark);
+    static QString styleSheet(bool dark);
 };
 
 } // namespace vetka

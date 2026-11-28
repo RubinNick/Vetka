@@ -1,11 +1,15 @@
 add_executable(vetka WIN32 MACOSX_BUNDLE
     main.cpp
+    CloneDialog.cpp CloneDialog.h
+    HistoryView.cpp HistoryView.h
+    Icons.cpp Icons.h
     MainWindow.cpp MainWindow.h
+    RepoListDelegate.cpp RepoListDelegate.h
     RepoPage.cpp RepoPage.h
     Theme.cpp Theme.h
     WelcomePage.cpp WelcomePage.h
 )
-target_link_libraries(vetka PRIVATE vetka_core Qt6::Widgets)
+target_link_libraries(vetka PRIVATE vetka_core Qt6::Concurrent Qt6::Widgets)
 target_compile_definitions(vetka PRIVATE VETKA_VERSION="${PROJECT_VERSION}")
 add_dependencies(vetka vetka-askpass)
 

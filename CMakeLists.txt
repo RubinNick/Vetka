@@ -11,7 +11,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 option(VETKA_BUILD_TESTS "Build the test suite" ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Core Network Widgets)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Concurrent Core Network Widgets)
 
 if(MSVC)
     add_compile_options(/W4 /utf-8)

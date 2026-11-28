@@ -5,18 +5,26 @@
 #include "WelcomePage.h"
 
 #include "core/RepoQueue.h"
+#include "core/RepoRegistry.h"
 
 #include <QActionGroup>
+#include <QCloseEvent>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
+#include <QHBoxLayout>
 #include <QInputDialog>
+#include <QLabel>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QSettings>
+#include <QStackedWidget>
 #include <QTabBar>
-#include <QTabWidget>
 #include <QToolButton>
+#include <QVBoxLayout>
 
 namespace vetka {
 
@@ -36,7 +44,12 @@ QString askpassHelperPath()
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent)
-    : QMainWindow(parent), m_tabs(new QTabWidget(this)), m_broker(new AskpassBroker(this))
+    : QMainWindow(parent),
+      m_tabs(new QTabBar(this)),
+      m_pages(new QStackedWidget(this)),
+      m_menu(new QMenu(this)),
+      m_broker(new AskpassBroker(this)),
+      m_registry(new RepoRegistry(RepoRegistry::defaultFilePath(), this))
 {
     setWindowTitle(QStringLiteral("Vetka"));
     resize(1200, 760);
@@ -50,27 +63,69 @@ MainWindow::MainWindow(QWidget *parent)
     }
     connect(m_broker, &AskpassBroker::promptRequested, this, &MainWindow::showPrompt);
 
-    m_tabs->setDocumentMode(true);
-    m_tabs->setTabsClosable(true);
-    m_tabs->setMovable(true);
-    connect(m_tabs, &QTabWidget::tabCloseRequested, this, &MainWindow::closeTab);
+    buildMenu();
 
-    auto *newTab = new QToolButton(m_tabs);
+    // The top bar: app icon, menu button, one pill per open repository, "+".
+    auto *logo = new QLabel(this);
+    logo->setPixmap(windowIcon().pixmap(22, 22));
+
+    auto *menuButton = new QToolButton(this);
+    menuButton->setObjectName(QStringLiteral("TopButton"));
+    menuButton->setText(QStringLiteral("≡")); // the "three lines" menu sign
+    menuButton->setToolTip(tr("Menu"));
+    menuButton->setMenu(m_menu);
+    menuButton->setPopupMode(QToolButton::InstantPopup);
+
+    m_tabs->setObjectName(QStringLiteral("RepoTabs"));
+    m_tabs->setExpanding(false);
+    m_tabs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+    m_tabs->setMovable(true);
+    m_tabs->setDrawBase(false);
+    m_tabs->setUsesScrollButtons(true);
+    m_tabs->setElideMode(Qt::ElideRight);
+    connect(m_tabs, &QTabBar::currentChanged, this, [this](int index) {
+        if (QWidget *page = pageAt(index))
+            m_pages->setCurrentWidget(page);
+    });
+
+    auto *newTab = new QToolButton(this);
+    newTab->setObjectName(QStringLiteral("TopButton"));
     newTab->setText(QStringLiteral("+"));
     newTab->setToolTip(tr("New tab"));
-    newTab->setAutoRaise(true);
     connect(newTab, &QToolButton::clicked, this, &MainWindow::addWelcomeTab);
-    m_tabs->setCornerWidget(newTab, Qt::TopRightCorner);
-    setCentralWidget(m_tabs);
 
-    QMenu *file = menuBar()->addMenu(tr("&File"));
-    file->addAction(tr("New &tab"), QKeySequence::AddTab, this, &MainWindow::addWelcomeTab);
-    file->addAction(tr("&Open repository…"), QKeySequence::Open, this, &MainWindow::chooseRepository);
-    file->addSeparator();
-    file->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
+    auto *topBar = new QFrame(this);
+    topBar->setObjectName(QStringLiteral("TopBar"));
+    auto *topLayout = new QHBoxLayout(topBar);
+    topLayout->setContentsMargins(10, 5, 10, 5);
+    topLayout->setSpacing(4);
+    topLayout->addWidget(logo);
+    topLayout->addWidget(menuButton);
+    topLayout->addWidget(m_tabs);
+    topLayout->addWidget(newTab);
+    topLayout->addStretch(1);
 
-    QMenu *view = menuBar()->addMenu(tr("&View"));
-    QMenu *theme = view->addMenu(tr("&Theme"));
+    auto *central = new QWidget(this);
+    auto *layout = new QVBoxLayout(central);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(topBar);
+    layout->addWidget(m_pages, 1);
+    setCentralWidget(central);
+
+    restoreSession();
+    if (m_tabs->count() == 0)
+        addWelcomeTab();
+}
+
+void MainWindow::buildMenu()
+{
+    QAction *newTab = m_menu->addAction(tr("New &tab"), QKeySequence::AddTab, this, &MainWindow::addWelcomeTab);
+    QAction *open =
+        m_menu->addAction(tr("&Open repository…"), QKeySequence::Open, this, &MainWindow::chooseRepository);
+    m_menu->addSeparator();
+
+    QMenu *theme = m_menu->addMenu(tr("&Theme"));
     auto *themeGroup = new QActionGroup(this);
     const auto addTheme = [&](const QString &label, Theme::Mode mode) {
         QAction *action = theme->addAction(label, this, [mode] { Theme::setMode(mode); });
@@ -82,7 +137,97 @@ MainWindow::MainWindow(QWidget *parent)
     addTheme(tr("&Light"), Theme::Mode::Light);
     addTheme(tr("&Dark"), Theme::Mode::Dark);
 
-    addWelcomeTab();
+    m_menu->addSeparator();
+    QAction *quit = m_menu->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
+
+    // A keyboard shortcut only works while its action belongs to a visible widget, and the
+    // menu is hidden most of the time. So the window owns the actions too.
+    addActions({newTab, open, quit});
+
+#ifdef Q_OS_MACOS
+    // macOS keeps its menu bar at the top of the screen; the same commands appear there.
+    QMenu *file = menuBar()->addMenu(tr("&File"));
+    file->addActions({newTab, open, quit});
+    QMenu *view = menuBar()->addMenu(tr("&View"));
+    view->addMenu(theme);
+#endif
+}
+
+int MainWindow::addPage(QWidget *page, const QString &title, int index)
+{
+    m_pages->addWidget(page);
+    index = m_tabs->insertTab(index < 0 ? m_tabs->count() : index, title);
+    m_tabs->setTabData(index, QVariant::fromValue(page));
+    // The very first tab becomes current before its page is attached, so show it here.
+    if (index == m_tabs->currentIndex())
+        m_pages->setCurrentWidget(page);
+
+    auto *close = new QToolButton(m_tabs);
+    close->setObjectName(QStringLiteral("TabClose"));
+    close->setText(QStringLiteral("×"));
+    close->setToolTip(tr("Close tab"));
+    connect(close, &QToolButton::clicked, this, [this, page] {
+        for (int i = 0; i < m_tabs->count(); ++i) {
+            if (pageAt(i) == page) {
+                closeTab(i);
+                return;
+            }
+        }
+    });
+    m_tabs->setTabButton(index, QTabBar::RightSide, close);
+    return index;
+}
+
+QWidget *MainWindow::pageAt(int index) const
+{
+    return index < 0 ? nullptr : m_tabs->tabData(index).value<QWidget *>();
+}
+
+QWidget *MainWindow::currentPage() const
+{
+    return pageAt(m_tabs->currentIndex());
+}
+
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    saveSession();
+    QMainWindow::closeEvent(event);
+}
+
+void MainWindow::saveSession() const
+{
+    QStringList open;
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (auto *page = qobject_cast<RepoPage *>(pageAt(i)))
+            open << page->path();
+    }
+    auto *current = qobject_cast<RepoPage *>(currentPage());
+
+    QSettings settings;
+    settings.setValue(QStringLiteral("session/openRepositories"), open);
+    settings.setValue(QStringLiteral("session/currentRepository"), current ? current->path() : QString());
+    settings.setValue(QStringLiteral("window/geometry"), saveGeometry());
+}
+
+void MainWindow::restoreSession()
+{
+    QSettings settings;
+    restoreGeometry(settings.value(QStringLiteral("window/geometry")).toByteArray());
+    if (!m_git)
+        return;
+
+    const QStringList open = settings.value(QStringLiteral("session/openRepositories")).toStringList();
+    const QString current = settings.value(QStringLiteral("session/currentRepository")).toString();
+    for (const QString &path : open) {
+        // A repository that was deleted or moved since last time is skipped quietly.
+        if (QFileInfo(path).isDir())
+            addRepoTab(path);
+    }
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        auto *page = qobject_cast<RepoPage *>(pageAt(i));
+        if (page && page->path() == current)
+            m_tabs->setCurrentIndex(i);
+    }
 }
 
 QString MainWindow::gitDescription() const
@@ -99,9 +244,10 @@ QString MainWindow::gitDescription() const
 
 void MainWindow::addWelcomeTab()
 {
-    auto *page = new WelcomePage(gitDescription(), m_tabs);
-    connect(page, &WelcomePage::openRepositoryRequested, this, &MainWindow::chooseRepository);
-    m_tabs->setCurrentIndex(m_tabs->addTab(page, tr("New tab")));
+    auto *page = new WelcomePage(m_registry, m_context, gitDescription(), m_pages);
+    connect(page, &WelcomePage::openRepositoryRequested, this, &MainWindow::openRepository);
+    connect(page, &WelcomePage::browseRequested, this, &MainWindow::chooseRepository);
+    m_tabs->setCurrentIndex(addPage(page, tr("New tab")));
 }
 
 void MainWindow::chooseRepository()
@@ -131,37 +277,46 @@ void MainWindow::openRepository(const QString &folder)
                                      .arg(QDir::toNativeSeparators(folder)));
             return;
         }
-        const QString root = QDir::cleanPath(QString::fromUtf8(result.out).trimmed());
-
-        for (int i = 0; i < m_tabs->count(); ++i) {
-            auto *open = qobject_cast<RepoPage *>(m_tabs->widget(i));
-            if (open && open->path() == root) {
-                m_tabs->setCurrentIndex(i);
-                return;
-            }
-        }
-
-        // Reuse the current tab when it is an empty "New tab" page.
-        const int current = m_tabs->currentIndex();
-        const bool replace = qobject_cast<WelcomePage *>(m_tabs->currentWidget()) != nullptr;
-        auto *page = new RepoPage(root, m_context, m_tabs);
-        const int index = m_tabs->insertTab(replace ? current : m_tabs->count(), page,
-                                            QDir(root).dirName());
-        m_tabs->setTabToolTip(index, QDir::toNativeSeparators(root));
-        m_tabs->setCurrentIndex(index);
-        if (replace)
-            closeTab(current + 1);
+        const QString root = RepoRegistry::normalize(QString::fromUtf8(result.out).trimmed());
+        m_registry->add(root); // remember it for the repository list
+        addRepoTab(root);
     });
+}
+
+void MainWindow::addRepoTab(const QString &root)
+{
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        auto *open = qobject_cast<RepoPage *>(pageAt(i));
+        if (open && open->path() == root) {
+            m_tabs->setCurrentIndex(i);
+            return;
+        }
+    }
+
+    // Reuse the current tab when it is a "New tab" page.
+    const int current = m_tabs->currentIndex();
+    QWidget *welcome = qobject_cast<WelcomePage *>(currentPage());
+    auto *page = new RepoPage(root, m_context, m_pages);
+    const int index = addPage(page, QDir(root).dirName(), welcome ? current : -1);
+    m_tabs->setTabToolTip(index, QDir::toNativeSeparators(root));
+    m_tabs->setCurrentIndex(index);
+    m_pages->setCurrentWidget(page);
+    if (welcome)
+        closeTab(index + 1);
 }
 
 void MainWindow::closeTab(int index)
 {
-    QWidget *page = m_tabs->widget(index);
+    QWidget *page = pageAt(index);
     m_tabs->removeTab(index);
-    if (page)
+    if (page) {
+        m_pages->removeWidget(page);
         page->deleteLater();
+    }
     if (m_tabs->count() == 0)
         addWelcomeTab();
+    else if (QWidget *shown = currentPage())
+        m_pages->setCurrentWidget(shown);
 }
 
 void MainWindow::showPrompt(const PromptRequest &request)

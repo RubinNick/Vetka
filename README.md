@@ -7,8 +7,11 @@ place, the everyday features are not there yet.
 
 ## What works today
 
-- A window with repository tabs. Open a folder and its tab shows the current branch and the
-  number of pending changes.
+- A new tab page with a searchable list of your repositories. Each row shows the current
+  branch and how many files are changed or new. Add a folder, or scan a folder to find every
+  repository below it.
+- Repository tabs. A tab shows the current branch and the number of pending changes. Open tabs
+  and the window size come back on the next start.
 - A background runner that drives the installed `git`, with one queue per repository:
   changes run one at a time, reads run side by side, and anything can be cancelled.
 - Prompts from git and ssh (passwords, key passphrases, unknown host keys) arrive as dialogs
@@ -19,7 +22,7 @@ place, the everyday features are not there yet.
 ## Requirements
 
 - Git 2.40 or newer, on the `PATH`
-- Qt 6.4 or newer (6.8 LTS recommended), with the Widgets module
+- Qt 6.4 or newer (6.10 recommended), with the Widgets module
 - CMake 3.21 or newer and a C++20 compiler
 
 ## Build
@@ -27,14 +30,14 @@ place, the everyday features are not there yet.
 ### Windows
 
 1. Install Visual Studio 2022 with the "Desktop development with C++" workload.
-2. Install Qt 6.8 with the Qt Online Installer and select the "MSVC 2022 64-bit" component.
+2. Install Qt 6.10 with the Qt Online Installer and select the "MSVC 2022 64-bit" component.
 3. In the "x64 Native Tools Command Prompt for VS 2022":
 
 ```bat
-cmake -S . -B build -DCMAKE_PREFIX_PATH=C:\Qt\6.8.3\msvc2022_64
+cmake -S . -B build -DCMAKE_PREFIX_PATH=C:\Qt\6.10.1\msvc2022_64
 cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
-C:\Qt\6.8.3\msvc2022_64\bin\windeployqt.exe build\bin\Release\vetka.exe
+C:\Qt\6.10.1\msvc2022_64\bin\windeployqt.exe build\bin\Release\vetka.exe
 build\bin\Release\vetka.exe
 ```
 

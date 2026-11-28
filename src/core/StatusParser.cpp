@@ -4,6 +4,23 @@
 
 namespace vetka {
 
+namespace {
+
+// The path is everything after the first "fields" space-separated fields; it may contain spaces.
+QString pathAfter(const QByteArray &record, int fields)
+{
+    qsizetype position = 0;
+    for (int i = 0; i < fields; ++i) {
+        position = record.indexOf(' ', position);
+        if (position < 0)
+            return QString();
+        ++position;
+    }
+    return QString::fromUtf8(record.mid(position));
+}
+
+} // namespace
+
 StatusSummary parseStatus(const QByteArray &output)
 {
     StatusSummary summary;
@@ -35,14 +52,18 @@ StatusSummary parseStatus(const QByteArray &output)
                     ++summary.staged;
                 if (record.at(3) != '.')
                     ++summary.unstaged;
+                summary.files.append({pathAfter(record, record.startsWith("2 ") ? 9 : 8),
+                                      QLatin1Char(record.at(2)), QLatin1Char(record.at(3))});
             }
             // A rename or copy is followed by one more record holding the original path.
             if (record.startsWith("2 "))
                 ++i;
         } else if (record.startsWith("u ")) {
             ++summary.conflicted;
+            summary.files.append({pathAfter(record, 10), QLatin1Char('U'), QLatin1Char('U')});
         } else if (record.startsWith("? ")) {
             ++summary.untracked;
+            summary.files.append({QString::fromUtf8(record.mid(2)), QLatin1Char('?'), QLatin1Char('?')});
         }
     }
     return summary;

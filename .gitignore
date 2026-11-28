@@ -1,8 +1,1 @@
-build/
-build-*/
-CMakeUserPresets.json
-.vscode/
-.idea/
-*.user
-.DS_Store
 token_git.txt

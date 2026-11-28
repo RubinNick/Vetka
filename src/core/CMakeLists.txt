@@ -6,7 +6,10 @@ add_library(vetka_core STATIC
     GitExecutable.cpp GitExecutable.h
     GitOperation.cpp GitOperation.h
     GitTypes.h
+    History.cpp History.h
     RepoQueue.cpp RepoQueue.h
+    RepoRegistry.cpp RepoRegistry.h
+    RepoScanner.cpp RepoScanner.h
     StatusParser.cpp StatusParser.h
 )
 target_include_directories(vetka_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

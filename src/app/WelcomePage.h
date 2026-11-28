@@ -1,17 +1,64 @@
 #pragma once
 
+#include "core/GitContext.h"
+#include "core/GitTypes.h"
+
+#include <QHash>
 #include <QWidget>
+
+class QLabel;
+class QLineEdit;
+class QListView;
+class QSortFilterProxyModel;
+class QStandardItem;
+class QStandardItemModel;
 
 namespace vetka {
 
-// The "New tab" page. For now it only opens a folder; the searchable repository list comes in M1.
+class RepoQueue;
+class RepoRegistry;
+
+// The "New tab" page: a searchable list of the repositories Vetka knows, each with its current
+// branch and the number of files waiting to be committed.
 class WelcomePage : public QWidget {
     Q_OBJECT
 public:
-    explicit WelcomePage(const QString &gitDescription, QWidget *parent = nullptr);
+    WelcomePage(RepoRegistry *registry, const GitContext &context, const QString &gitDescription,
+                QWidget *parent = nullptr);
+
+    // Reads branch and change counts again for every repository in the list.
+    void refreshStatuses();
 
 signals:
-    void openRepositoryRequested();
+    void openRepositoryRequested(const QString &folder);
+    // The user wants to pick a folder to open.
+    void browseRequested();
+
+protected:
+    void showEvent(QShowEvent *event) override;
+
+private:
+    void rebuild();
+    void requestStatus(const QString &path);
+    void applyStatus(const QString &path, const GitResult &result);
+    void scanFolder();
+    void cloneRepository();
+    void createRepository();
+    void showContextMenu(const QPoint &position);
+    void openIndex(const QModelIndex &index);
+    void updateEmptyState();
+
+    GitContext m_context;
+    RepoRegistry *m_registry;
+    RepoQueue *m_queue;
+    QStandardItemModel *m_model;
+    QSortFilterProxyModel *m_proxy;
+    QLineEdit *m_search;
+    QListView *m_list;
+    QLabel *m_empty;
+    QLabel *m_message;
+    QHash<QString, QStandardItem *> m_items; // by repository path
+    bool m_hasGit;
 };
 
 } // namespace vetka

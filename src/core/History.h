@@ -1,0 +1,58 @@
+#pragma once
+
+#include <QByteArray>
+#include <QList>
+#include <QString>
+#include <QStringList>
+
+namespace vetka {
+
+// A name pointing at a commit: a branch, a branch on a remote, or a tag.
+struct RefLabel {
+    enum class Kind { LocalBranch, RemoteBranch, Tag, Head };
+    Kind kind = Kind::LocalBranch;
+    QString name;        // "main", "origin/main", "v1.0"
+    bool current = false; // the branch that is checked out
+};
+
+struct Commit {
+    QString id;
+    QStringList parents;
+    QString author;
+    qint64 time = 0; // seconds since 1970, UTC
+    QList<RefLabel> refs;
+    QString subject;
+};
+
+// The arguments for "git log" that produce what parseLog() reads. Newest commits first.
+QStringList logArguments(int limit);
+QList<Commit> parseLog(const QByteArray &output);
+
+// One piece of a branch line inside a history row. A row is split into an upper and a lower
+// half; a piece goes from one lane at the edge of the row to another lane at its middle.
+struct GraphLine {
+    int from = 0; // lane at the top edge (upper half) or at the middle (lower half)
+    int to = 0;   // lane at the middle (upper half) or at the bottom edge (lower half)
+    int color = 0;
+    bool upper = true;
+};
+
+struct GraphRow {
+    int lane = 0;  // where the commit's dot sits
+    int color = 0;
+    int width = 1; // number of lanes this row uses
+    QList<GraphLine> lines;
+};
+
+// Decides in which lane every commit is drawn and which lines connect it to its parents.
+// The result has one entry per commit, in the same order.
+QList<GraphRow> layoutGraph(const QList<Commit> &commits);
+
+// A file changed by a commit, from: git show --format= --name-status -z
+struct ChangedFile {
+    QChar status; // M, A, D, R, C, T
+    QString path;
+};
+QList<ChangedFile> parseNameStatus(const QByteArray &output);
+
+} // namespace vetka
