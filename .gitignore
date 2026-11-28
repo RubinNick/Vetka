@@ -5,3 +5,4 @@ CMakeUserPresets.json
 .idea/
 *.user
 .DS_Store
+token_git.txt
