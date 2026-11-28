@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QWidget>
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -80,7 +81,11 @@ private:
     bool canCommit() const;
     void updateCommitButton();
     void push();
-    void createBranch();
+    // With a commit id the branch starts at that commit, otherwise at the current one.
+    void createBranch(const QString &startCommit = QString());
+    void showHistoryMenu(const QPoint &position);
+    // Loads the last commit's message when "Amend" is switched on, takes it back when off.
+    void amendToggled(bool on);
     void checkout(const QString &branch);
     void sidebarActivated(QTreeWidgetItem *item);
     void sidebarClicked(QTreeWidgetItem *item);
@@ -88,7 +93,7 @@ private:
     void discard();
     void stash();
     void merge(const QString &branch = QString());
-    void createTag();
+    void createTag(const QString &commit = QString());
     // Makes this repository sign in as the given account; an empty user name clears the choice.
     void useAccount(const QString &host, const QString &username);
     void showSidebarMenu(const QPoint &position);
@@ -103,7 +108,9 @@ private:
     QStringList m_remotes;
     QStringList m_remoteBranches;
     QString m_mergeMessage; // the text git suggested for the merge commit
-    bool m_merging = false; // a merge stopped on conflicts and waits to be finished or aborted
+    bool m_merging = false; // a merge, cherry-pick or revert stopped and waits to be finished or aborted
+    QString m_pendingCommand = QStringLiteral("merge"); // which of the three: "merge", "cherry-pick", "revert"
+    QString m_amendMessage; // the last commit's message as loaded for "Amend"
     Mode m_mode = Mode::History;
     bool m_tableHoldsSearch = false; // the history table lists search results, not all commits
     bool m_showingWorkingCopy = false;
@@ -145,6 +152,7 @@ private:
     QWidget *m_commitBox;
     QPlainTextEdit *m_message;
     QPushButton *m_commitNow;
+    QCheckBox *m_amend;
     QLabel *m_statusText;
     QToolButton *m_cancel;
 };

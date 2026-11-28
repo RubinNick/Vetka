@@ -39,6 +39,19 @@ enum class SearchField {
 // same shape as for logArguments(), so parseLog() reads it.
 QStringList searchArguments(SearchField field, const QString &text, int limit);
 
+// Arguments for git commands that act on one commit of the history.
+// Cherry-pick: repeat the commit's changes on top of the current branch.
+QStringList cherryPickArguments(const Commit &commit);
+// Revert: add a new commit that undoes the commit's changes.
+QStringList revertArguments(const Commit &commit);
+// Reset: move the current branch back (or forward) to a commit.
+enum class ResetMode {
+    Soft,  // the changes of the dropped commits stay staged
+    Mixed, // they stay in the files, unstaged
+    Hard   // they are thrown away, together with all uncommitted changes
+};
+QStringList resetArguments(ResetMode mode, const QString &commitId);
+
 // One piece of a branch line inside a history row. A row is split into an upper and a lower
 // half; a piece goes from one lane at the edge of the row to another lane at its middle.
 struct GraphLine {
