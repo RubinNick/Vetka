@@ -44,7 +44,10 @@ QList<RefLabel> parseDecoration(const QString &text)
 
 } // namespace
 
-QStringList logArguments(int limit)
+namespace {
+
+// The part every history read shares. "limit" caps how many commits git prints.
+QStringList baseLogArguments(int limit)
 {
     return {QStringLiteral("log"),
             // Stashes are stored as hidden commits; they have their own list in the sidebar.
@@ -56,6 +59,39 @@ QStringList logArguments(int limit)
             QStringLiteral("-z"),
             QStringLiteral("--decorate=full"),
             QStringLiteral("--format=%H%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s")};
+}
+
+} // namespace
+
+QStringList logArguments(int limit)
+{
+    return baseLogArguments(limit);
+}
+
+QStringList searchArguments(SearchField field, const QString &text, int limit)
+{
+    QStringList args = baseLogArguments(limit);
+    // -i: upper and lower case count as the same. --fixed-strings: the text is taken as typed,
+    // so a dot or a bracket has no special meaning.
+    args << QStringLiteral("-i");
+    switch (field) {
+    case SearchField::Message:
+        args << QStringLiteral("--fixed-strings") << QStringLiteral("--grep=") + text;
+        break;
+    case SearchField::Author:
+        args << QStringLiteral("--fixed-strings") << QStringLiteral("--author=") + text;
+        break;
+    case SearchField::Content:
+        // -S finds commits that added or removed the text somewhere in a file.
+        args << QStringLiteral("-S") + text;
+        break;
+    case SearchField::File:
+        // Everything after "--" is a file pattern. "icase" ignores case, and the stars let the
+        // text sit anywhere in the path, folders included.
+        args << QStringLiteral("--") << QStringLiteral(":(icase)*") + text + QLatin1Char('*');
+        break;
+    }
+    return args;
 }
 
 QList<Commit> parseLog(const QByteArray &output)

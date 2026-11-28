@@ -7,6 +7,7 @@
 #include "core/GitOperation.h"
 #include "core/RepoQueue.h"
 
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -16,6 +17,7 @@
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
@@ -41,6 +43,7 @@ namespace vetka {
 namespace {
 
 constexpr int HistoryLimit = 2000;
+constexpr int SearchLimit = 500; // a search shows at most this many commits
 constexpr int DiffLineLimit = 5000;
 
 // Data kept on sidebar rows and file rows.
@@ -194,7 +197,44 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
     lower->setChildrenCollapsible(false);
 
     auto *content = new QSplitter(Qt::Vertical, this);
-    content->addWidget(m_history);
+    // --- Search bar, shown above the table in Search mode -------------------------------------
+    m_searchBar = new QWidget(this);
+    m_searchBar->setObjectName(QStringLiteral("PanelHeader"));
+    auto *searchLayout = new QHBoxLayout(m_searchBar);
+    searchLayout->setContentsMargins(10, 6, 10, 6);
+    searchLayout->setSpacing(8);
+    m_searchField = new QComboBox(m_searchBar);
+    // The second value of each entry is what searchArguments() receives.
+    m_searchField->addItem(tr("Commit message"), int(SearchField::Message));
+    m_searchField->addItem(tr("Author"), int(SearchField::Author));
+    m_searchField->addItem(tr("File name"), int(SearchField::File));
+    m_searchField->addItem(tr("Changed text"), int(SearchField::Content));
+    m_searchField->setToolTip(tr("Where to look. \"Changed text\" finds commits that added or removed the text inside a file."));
+    m_searchText = new QLineEdit(m_searchBar);
+    m_searchText->setObjectName(QStringLiteral("Search"));
+    m_searchText->setPlaceholderText(tr("Type what to look for and press Enter"));
+    m_searchText->setClearButtonEnabled(true);
+    auto *searchButton = new QPushButton(tr("Search"), m_searchBar);
+    searchButton->setObjectName(QStringLiteral("Small"));
+    m_searchInfo = new QLabel(m_searchBar);
+    m_searchInfo->setMinimumWidth(170);
+    searchLayout->addWidget(m_searchField);
+    searchLayout->addWidget(m_searchText, 1);
+    searchLayout->addWidget(searchButton);
+    searchLayout->addWidget(m_searchInfo);
+    m_searchBar->setVisible(false);
+    connect(m_searchText, &QLineEdit::returnPressed, this, &RepoPage::loadHistory);
+    connect(searchButton, &QPushButton::clicked, this, &RepoPage::loadHistory);
+    connect(m_searchField, &QComboBox::currentIndexChanged, this, &RepoPage::loadHistory);
+
+    m_historyPanel = new QWidget(this);
+    auto *historyLayout = new QVBoxLayout(m_historyPanel);
+    historyLayout->setContentsMargins(0, 0, 0, 0);
+    historyLayout->setSpacing(0);
+    historyLayout->addWidget(m_searchBar);
+    historyLayout->addWidget(m_history, 1);
+
+    content->addWidget(m_historyPanel);
     content->addWidget(lower);
     content->setStretchFactor(0, 3);
     content->setStretchFactor(1, 2);
@@ -565,17 +605,59 @@ void RepoPage::onStatus(const GitResult &result)
         fillWorkingLists();
 
     // The history depends on the status: it decides whether "Uncommitted changes" is shown.
-    GitCommand log;
-    log.args = logArguments(HistoryLimit);
-    log.workDir = m_path;
-    m_queue->run(log, this, [this](const GitResult &logResult) { onLog(logResult); });
+    loadHistory();
 }
 
-void RepoPage::onLog(const GitResult &result)
+void RepoPage::loadHistory()
 {
+    const bool search = m_mode == Mode::Search;
+    const QString text = m_searchText->text().trimmed();
+    if (search && text.isEmpty()) {
+        m_model->setHistory({}, 0);
+        m_searchInfo->clear();
+        showNothing(tr("Type something above to search the history"));
+        return;
+    }
+    GitCommand log;
+    log.workDir = m_path;
+    if (search) {
+        log.args = searchArguments(SearchField(m_searchField->currentData().toInt()), text, SearchLimit);
+        m_searchInfo->setText(tr("Searching…"));
+    } else {
+        log.args = logArguments(HistoryLimit);
+    }
+    // "search" travels with the request: when the answer arrives after the user has switched
+    // between History and Search, onLog() can tell that it is out of date.
+    m_queue->run(log, this, [this, search](const GitResult &logResult) { onLog(logResult, search); });
+}
+
+void RepoPage::onLog(const GitResult &result, bool search)
+{
+    if (search != (m_mode == Mode::Search))
+        return;
     // A brand-new repository has no commits and "git log" fails; that is simply an empty list.
     const QList<Commit> commits = result.ok() ? parseLog(result.out) : QList<Commit>();
     const QString wanted = m_selectedCommit;
+    if (search) {
+        // Search results are a plain list: no "Uncommitted changes" row and no branch lines,
+        // because the commits between the matches are missing.
+        m_model->setHistory(commits, 0);
+        if (!result.ok())
+            m_searchInfo->setText(tr("The search failed"));
+        else if (commits.size() >= SearchLimit)
+            m_searchInfo->setText(tr("First %1 commits found").arg(SearchLimit));
+        else
+            m_searchInfo->setText(commits.size() == 1 ? tr("1 commit found")
+                                                      : tr("%1 commits found").arg(commits.size()));
+        if (commits.isEmpty()) {
+            showNothing(result.ok() ? tr("No commit matches") : QString::fromUtf8(result.err).trimmed());
+            return;
+        }
+        const int row = qMax(0, m_model->rowOfCommit(wanted));
+        m_history->setCurrentIndex(m_model->index(row, 0));
+        onHistorySelection();
+        return;
+    }
     m_model->setHistory(commits, m_status.pending());
     m_history->setColumnWidth(HistoryModel::Graph,
                               qBound(60, 2 * HistoryDelegate::GraphMargin
@@ -637,9 +719,7 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
     m_fileStatusItem = entry(workspace, pending > 0 ? tr("File status  (%1)").arg(pending) : tr("File status"),
                              SideFileStatus);
     m_historyItem = entry(workspace, tr("History"), SideHistory);
-    QTreeWidgetItem *search = entry(workspace, tr("Search"), SideSearch);
-    search->setDisabled(true);
-    search->setToolTip(0, tr("Not built yet. Planned for a later milestone."));
+    m_searchItem = entry(workspace, tr("Search"), SideSearch);
 
     QTreeWidgetItem *branchSection = section(tr("BRANCHES"));
     for (const QString &branch : std::as_const(branches)) {
@@ -668,26 +748,58 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
         entry(stashSection, stash, SideStash, stash);
 
     m_sidebar->expandAll();
-    m_sidebar->setCurrentItem(m_mode == Mode::FileStatus ? m_fileStatusItem : m_historyItem);
+    m_sidebar->setCurrentItem(m_mode == Mode::FileStatus ? m_fileStatusItem
+                              : m_mode == Mode::Search ? m_searchItem : m_historyItem);
 }
 
 // --- What the lower half shows ------------------------------------------------------------------
 
 void RepoPage::setMode(Mode mode)
 {
+    // History and Search share the table but fill it differently, so moving between them
+    // (or from File status back to the one that was not loaded) means asking git again.
+    const bool wasSearch = m_tableHoldsSearch;
     m_mode = mode;
-    m_history->setVisible(mode == Mode::History);
-    if (mode == Mode::FileStatus)
+    m_historyPanel->setVisible(mode != Mode::FileStatus);
+    m_searchBar->setVisible(mode == Mode::Search);
+    m_history->setColumnHidden(HistoryModel::Graph, mode == Mode::Search);
+    if (mode == Mode::FileStatus) {
         showWorkingCopy();
-    else
+    } else if ((mode == Mode::Search) != wasSearch) {
+        m_tableHoldsSearch = mode == Mode::Search;
+        m_selectedCommit.clear();
+        loadHistory();
+    } else {
         onHistorySelection();
-    if (QTreeWidgetItem *item = mode == Mode::FileStatus ? m_fileStatusItem : m_historyItem)
+    }
+    if (mode == Mode::Search) {
+        m_searchText->setFocus();
+        m_searchText->selectAll();
+    }
+    QTreeWidgetItem *item = mode == Mode::FileStatus ? m_fileStatusItem
+                            : mode == Mode::Search ? m_searchItem : m_historyItem;
+    if (item)
         m_sidebar->setCurrentItem(item);
+}
+
+void RepoPage::showNothing(const QString &text)
+{
+    m_showingWorkingCopy = false;
+    m_shownCommit.clear();
+    m_diffKey.clear();
+    m_firstList->clear();
+    m_firstTitle->setText(tr("Files"));
+    m_firstButton->setVisible(false);
+    m_secondHeader->setVisible(false);
+    m_secondList->setVisible(false);
+    m_commitBox->setVisible(false);
+    m_diffTitle->setText(text);
+    setDiffText(QString());
 }
 
 void RepoPage::onHistorySelection()
 {
-    if (m_mode != Mode::History)
+    if (m_mode == Mode::FileStatus)
         return;
     const QModelIndex current = m_history->currentIndex();
     if (!current.isValid())
@@ -1239,6 +1351,9 @@ void RepoPage::sidebarClicked(QTreeWidgetItem *item)
         break;
     case SideHistory:
         setMode(Mode::History);
+        break;
+    case SideSearch:
+        setMode(Mode::Search);
         break;
     default:
         break;

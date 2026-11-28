@@ -8,7 +8,9 @@
 #include <QPointer>
 #include <QWidget>
 
+class QComboBox;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
 class QPlainTextEdit;
@@ -45,7 +47,7 @@ protected:
     void showEvent(QShowEvent *event) override;
 
 private:
-    enum class Mode { History, FileStatus };
+    enum class Mode { History, FileStatus, Search };
 
     QWidget *buildToolbar();
     QWidget *buildSidebar();
@@ -54,7 +56,12 @@ private:
     void setMode(Mode mode);
     void onStatus(const GitResult &result);
     void onRefs(const GitResult &refs, const GitResult &remotes, const GitResult &stashes);
-    void onLog(const GitResult &result);
+    // Asks git for the rows of the history table: all commits, or in Search mode only the
+    // commits that match what was typed.
+    void loadHistory();
+    void onLog(const GitResult &result, bool search);
+    // Empties the lower half and shows one line of explanation instead.
+    void showNothing(const QString &text);
     void onHistorySelection();
     void showWorkingCopy();
     void showCommit(const Commit &commit);
@@ -95,6 +102,7 @@ private:
     QString m_mergeMessage; // the text git suggested for the merge commit
     bool m_merging = false; // a merge stopped on conflicts and waits to be finished or aborted
     Mode m_mode = Mode::History;
+    bool m_tableHoldsSearch = false; // the history table lists search results, not all commits
     bool m_showingWorkingCopy = false;
     QString m_shownCommit;    // the commit whose files are listed, when not the working copy
     QString m_selectedCommit; // kept across refreshes
@@ -112,6 +120,12 @@ private:
     QTreeWidget *m_sidebar;
     QTreeWidgetItem *m_fileStatusItem = nullptr;
     QTreeWidgetItem *m_historyItem = nullptr;
+    QTreeWidgetItem *m_searchItem = nullptr;
+    QWidget *m_historyPanel; // the search bar and the history table together
+    QWidget *m_searchBar;
+    QComboBox *m_searchField;
+    QLineEdit *m_searchText;
+    QLabel *m_searchInfo;
     QTreeView *m_history;
     QLabel *m_firstTitle;
     QPushButton *m_firstButton;
