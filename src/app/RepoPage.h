@@ -16,6 +16,7 @@ class QListWidget;
 class QListWidgetItem;
 class QPlainTextEdit;
 class QPushButton;
+class QStackedWidget;
 class QToolButton;
 class QTreeView;
 class QTreeWidget;
@@ -27,6 +28,7 @@ class AccountStore;
 class DiffView;
 class GitOperation;
 class HistoryModel;
+class RebasePlanView;
 class RepoQueue;
 
 // One repository tab: toolbar, sidebar with branches, the history graph, and below it the
@@ -94,6 +96,12 @@ private:
     void stash();
     void merge(const QString &branch = QString());
     void createTag(const QString &commit = QString());
+    // Repeats the current branch's own commits on top of a branch or commit, after asking.
+    void rebase(const QString &onto);
+    // Interactive rebase: first the plan screen for "first" and all commits after it, then git.
+    void planInteractiveRebase(const Commit &first);
+    void startInteractiveRebase();
+    bool rebasing() const { return m_merging && m_pendingCommand == QLatin1String("rebase"); }
     // Makes this repository sign in as the given account; an empty user name clears the choice.
     void useAccount(const QString &host, const QString &username);
     void showSidebarMenu(const QPoint &position);
@@ -108,8 +116,8 @@ private:
     QStringList m_remotes;
     QStringList m_remoteBranches;
     QString m_mergeMessage; // the text git suggested for the merge commit
-    bool m_merging = false; // a merge, cherry-pick or revert stopped and waits to be finished or aborted
-    QString m_pendingCommand = QStringLiteral("merge"); // which of the three: "merge", "cherry-pick", "revert"
+    bool m_merging = false; // a merge, cherry-pick, revert or rebase stopped and waits to be finished or aborted
+    QString m_pendingCommand = QStringLiteral("merge"); // which of the three: "merge", "cherry-pick", "revert", "rebase"
     QString m_amendMessage; // the last commit's message as loaded for "Amend"
     Mode m_mode = Mode::History;
     bool m_tableHoldsSearch = false; // the history table lists search results, not all commits
@@ -123,7 +131,12 @@ private:
     QByteArray m_diffRaw; // git's output for the shown file, exactly as printed
     QPointer<GitOperation> m_running;
 
+    QString m_planFirst;     // the oldest commit of the plan on screen
+    bool m_planRoot = false; // that commit is the repository's very first one
+
     HistoryModel *m_model;
+    QStackedWidget *m_rightStack; // the normal view, or the interactive rebase plan
+    RebasePlanView *m_rebasePlan;
     QToolButton *m_branchPicker;
     QPushButton *m_commitButton;
     QPushButton *m_pushButton;

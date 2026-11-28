@@ -9,6 +9,7 @@ add_library(vetka_core STATIC
     GitTypes.h
     History.cpp History.h
     Patch.cpp Patch.h
+    RebasePlan.cpp RebasePlan.h
     RepoQueue.cpp RepoQueue.h
     RepoRegistry.cpp RepoRegistry.h
     RepoScanner.cpp RepoScanner.h

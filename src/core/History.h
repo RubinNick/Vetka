@@ -52,6 +52,12 @@ enum class ResetMode {
 };
 QStringList resetArguments(ResetMode mode, const QString &commitId);
 
+// Rebase: take the commits that only the current branch has and repeat them on top of "onto"
+// (a branch name or a commit id), so the history becomes one straight line.
+QStringList rebaseArguments(const QString &onto);
+// Goes on with a rebase that stopped on conflicts, after they were resolved and staged.
+QStringList rebaseContinueArguments();
+
 // One piece of a branch line inside a history row. A row is split into an upper and a lower
 // half; a piece goes from one lane at the edge of the row to another lane at its middle.
 struct GraphLine {

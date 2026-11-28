@@ -2,11 +2,13 @@
 
 #include "DiffView.h"
 #include "HistoryView.h"
+#include "RebasePlanView.h"
 #include "Theme.h"
 
 #include "core/Accounts.h"
 #include "core/GitOperation.h"
 #include "core/Patch.h"
+#include "core/RebasePlan.h"
 #include "core/RepoQueue.h"
 
 #include <QCheckBox>
@@ -32,6 +34,7 @@
 #include <QPushButton>
 #include <QShowEvent>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStyledItemDelegate>
 #include <QTextBlock>
@@ -280,7 +283,22 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
 
     auto *body = new QSplitter(Qt::Horizontal, this);
     body->addWidget(buildSidebar());
-    body->addWidget(right);
+    m_rebasePlan = new RebasePlanView(this);
+    connect(m_rebasePlan, &RebasePlanView::cancelRequested, this, [this] { m_rightStack->setCurrentIndex(0); });
+    connect(m_rebasePlan, &RebasePlanView::startRequested, this, &RepoPage::startInteractiveRebase);
+    connect(m_rebasePlan, &RebasePlanView::filesRequested, this, [this](const QString &id) {
+        GitCommand command;
+        command.workDir = m_path;
+        command.args = {QStringLiteral("show"), QStringLiteral("--format="), QStringLiteral("--name-status"),
+                        QStringLiteral("-z"), id};
+        m_queue->run(command, this, [this, id](const GitResult &result) {
+            m_rebasePlan->setFiles(id, parseNameStatus(result.out));
+        });
+    });
+    m_rightStack = new QStackedWidget(this);
+    m_rightStack->addWidget(right);
+    m_rightStack->addWidget(m_rebasePlan);
+    body->addWidget(m_rightStack);
     body->setStretchFactor(0, 0);
     body->setStretchFactor(1, 1);
     body->setSizes({200, 1000});
@@ -566,10 +584,14 @@ void RepoPage::refresh()
     merging.workDir = m_path;
     merging.args = {QStringLiteral("rev-parse"), QStringLiteral("--git-path"), QStringLiteral("MERGE_HEAD"),
                     QStringLiteral("--git-path"), QStringLiteral("CHERRY_PICK_HEAD"),
-                    QStringLiteral("--git-path"), QStringLiteral("REVERT_HEAD")};
+                    QStringLiteral("--git-path"), QStringLiteral("REVERT_HEAD"),
+                    // A rebase keeps its notes in one of two folders, depending on how it runs.
+                    QStringLiteral("--git-path"), QStringLiteral("rebase-merge"),
+                    QStringLiteral("--git-path"), QStringLiteral("rebase-apply")};
     m_queue->run(merging, this, [this](const GitResult &result) {
         const QStringList markers = QString::fromUtf8(result.out).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-        const QStringList commands = {QStringLiteral("merge"), QStringLiteral("cherry-pick"), QStringLiteral("revert")};
+        const QStringList commands = {QStringLiteral("merge"), QStringLiteral("cherry-pick"), QStringLiteral("revert"),
+                                      QStringLiteral("rebase"), QStringLiteral("rebase")};
         m_merging = false;
         for (int i = 0; result.ok() && i < markers.size() && i < commands.size(); ++i) {
             if (QFile::exists(QDir(m_path).absoluteFilePath(markers.at(i).trimmed()))) {
@@ -582,13 +604,19 @@ void RepoPage::refresh()
         if (m_merging && m_amend->isChecked())
             m_amend->setChecked(false);
         m_amend->setEnabled(!m_merging);
+        // A rebase is not finished with a commit of its own; the button continues it instead.
+        m_message->setEnabled(!rebasing());
+        m_message->setPlaceholderText(rebasing() ? tr("Resolve the conflicts, then press \"Continue rebase\"")
+                                                 : tr("Commit message"));
+        if (!m_amend->isChecked())
+            m_commitNow->setText(rebasing() ? tr("Continue rebase") : tr("Commit"));
         updateCommitButton();
         // After "Abort merge" the message git suggested for the merge is no longer wanted.
         if (!m_merging && !m_mergeMessage.isEmpty() && m_message->toPlainText() == m_mergeMessage)
             m_message->clear();
         if (!m_merging)
             m_mergeMessage.clear();
-        if (!m_merging || !m_message->toPlainText().isEmpty())
+        if (!m_merging || rebasing() || !m_message->toPlainText().isEmpty())
             return;
         // Git has already prepared a message for the merge commit; offer it in the message box.
         GitCommand where;
@@ -804,6 +832,7 @@ void RepoPage::setMode(Mode mode)
     // (or from File status back to the one that was not loaded) means asking git again.
     const bool wasSearch = m_tableHoldsSearch;
     m_mode = mode;
+    m_rightStack->setCurrentIndex(0); // leave the rebase plan, if it was open
     m_historyPanel->setVisible(mode != Mode::FileStatus);
     m_searchBar->setVisible(mode == Mode::Search);
     m_history->setColumnHidden(HistoryModel::Graph, mode == Mode::Search);
@@ -1104,7 +1133,8 @@ void RepoPage::runWrite(const QStringList &args, const QString &what, const QByt
     m_cancel->setVisible(true);
     connect(operation, &GitOperation::progress, this,
             [this, what](const QString &line) { m_statusText->setText(what + QStringLiteral(": ") + line); });
-    connect(operation, &GitOperation::finished, this, [this, what](const GitResult &result) {
+    const bool isRebase = args.contains(QStringLiteral("rebase"));
+    connect(operation, &GitOperation::finished, this, [this, what, isRebase](const GitResult &result) {
         m_cancel->setVisible(false);
         if (result.ok()) {
             m_statusText->setText(tr("%1: done").arg(what));
@@ -1115,7 +1145,14 @@ void RepoPage::runWrite(const QStringList &args, const QString &what, const QByt
             // Git writes some explanations, such as merge conflicts, to its normal output.
             const QString output = QString::fromUtf8(result.out).trimmed();
             QString error = QString::fromUtf8(result.err).trimmed();
-            if (output.contains(QLatin1String("CONFLICT"))) {
+            if (output.contains(QLatin1String("CONFLICT")) && isRebase) {
+                m_statusText->setText(tr("%1: stopped on conflicts").arg(what));
+                error = tr("The rebase stopped because some files were changed on both sides.\n\n"
+                           "Open the files marked U under \"Unstaged files\", fix them, double-click each to "
+                           "mark it resolved, then press \"Continue rebase\". This can happen once per commit "
+                           "being moved. Or press \"Abort rebase\" in the toolbar to go back.\n\n%1")
+                            .arg(output.right(800));
+            } else if (output.contains(QLatin1String("CONFLICT"))) {
                 m_statusText->setText(tr("%1: stopped on conflicts").arg(what));
                 error = tr("Git stopped because some files were changed on both sides.\n\n"
                            "Open the files marked U under \"Unstaged files\", fix them, double-click each to "
@@ -1140,7 +1177,10 @@ bool RepoPage::canCommit() const
 
 void RepoPage::updateCommitButton()
 {
-    m_commitNow->setEnabled(canCommit() && !m_message->toPlainText().trimmed().isEmpty());
+    if (rebasing())
+        m_commitNow->setEnabled(m_status.conflicted == 0);
+    else
+        m_commitNow->setEnabled(canCommit() && !m_message->toPlainText().trimmed().isEmpty());
 }
 
 void RepoPage::stagePaths(const QStringList &paths)
@@ -1161,6 +1201,10 @@ void RepoPage::unstagePaths(const QStringList &paths)
 
 void RepoPage::commit()
 {
+    if (rebasing()) {
+        runWrite(rebaseContinueArguments(), tr("Continue rebase"));
+        return;
+    }
     const QString message = m_message->toPlainText().trimmed();
     if (message.isEmpty() || !canCommit())
         return;
@@ -1281,6 +1325,11 @@ void RepoPage::showHistoryMenu(const QPoint &position)
     for (QAction *action : {pick, revert})
         action->setEnabled(!m_merging);
     resetMenu->setEnabled(!m_merging && !m_status.detached());
+    QAction *rebaseHere = menu.addAction(tr("Rebase %1 onto this commit").arg(branch));
+    rebaseHere->setEnabled(!m_merging && !m_status.detached());
+    QAction *interactive = menu.addAction(tr("Rebase interactively from here…"));
+    interactive->setToolTip(tr("Reorder, reword, join or drop this commit and the ones after it"));
+    interactive->setEnabled(!m_merging && !m_status.detached());
     menu.addSeparator();
     QAction *newBranch = menu.addAction(tr("New branch here…"));
     QAction *newTag = menu.addAction(tr("New tag here…"));
@@ -1304,6 +1353,10 @@ void RepoPage::showHistoryMenu(const QPoint &position)
                        "uncommitted changes? This cannot be undone.").arg(branch, shortId),
                     tr("Reset and discard")))
             runWrite(resetArguments(ResetMode::Hard, commit.id), tr("Reset to %1").arg(shortId));
+    } else if (chosen == interactive) {
+        planInteractiveRebase(commit);
+    } else if (chosen == rebaseHere) {
+        rebase(commit.id);
     } else if (chosen == newBranch) {
         createBranch(commit.id);
     } else if (chosen == newTag) {
@@ -1425,6 +1478,108 @@ void RepoPage::merge(const QString &branch)
     runWrite({QStringLiteral("merge"), QStringLiteral("--no-edit"), chosen}, tr("Merge %1").arg(chosen));
 }
 
+void RepoPage::rebase(const QString &onto)
+{
+    // A commit id is long; show only its start. Branch names are shown whole.
+    const bool isId = onto.size() == 40 && !m_localBranches.contains(onto);
+    const QString target = isId ? onto.left(7) : onto;
+    QString text = tr("Move the commits that only %1 has on top of %2?\n\nThe commits are written again and "
+                      "get new ids.").arg(m_status.branch, target);
+    if (!m_status.upstream.isEmpty())
+        text += tr(" This branch is already on the server, so after the rebase a normal push will be refused.");
+    if (confirm(tr("Rebase"), text, tr("Rebase")))
+        runWrite(rebaseArguments(onto), tr("Rebase onto %1").arg(target));
+}
+
+void RepoPage::planInteractiveRebase(const Commit &first)
+{
+    if (m_status.staged + m_status.unstaged + m_status.conflicted > 0) {
+        QMessageBox::information(this, tr("Interactive rebase"),
+                                 tr("Commit or stash your changes first. A rebase needs a clean working copy."));
+        return;
+    }
+    const bool root = first.parents.isEmpty();
+    const QString firstId = first.id;
+    // Two reads: the list of commits, then their whole messages.
+    GitCommand list;
+    list.workDir = m_path;
+    list.args = rebaseCandidatesArguments(firstId, root);
+    m_queue->run(list, this, [this, firstId, root](const GitResult &listResult) {
+        const QList<Commit> commits = parseLog(listResult.out);
+        // Without merges in between, the oldest commit listed is the one that was clicked. If
+        // not, the commit lies on another branch.
+        if (!listResult.ok() || commits.isEmpty() || commits.first().id != firstId) {
+            QMessageBox::information(this, tr("Interactive rebase"),
+                                     tr("This commit is not on the current branch, so there is nothing to rewrite "
+                                        "from here."));
+            return;
+        }
+        for (const Commit &commit : commits) {
+            if (commit.parents.size() > 1) {
+                QMessageBox::information(this, tr("Interactive rebase"),
+                                         tr("There is a merge commit (%1) between here and the top of the branch. "
+                                            "Rewriting across merges is not supported yet; start from a commit "
+                                            "after the merge.").arg(commit.id.left(7)));
+                return;
+            }
+        }
+        GitCommand messages;
+        messages.workDir = m_path;
+        messages.args = rebaseMessagesArguments(firstId, root);
+        m_queue->run(messages, this, [this, firstId, root, commits](const GitResult &messageResult) {
+            const QHash<QString, QString> texts = parseMessages(messageResult.out);
+            QList<RebaseStep> steps;
+            for (const Commit &commit : commits) {
+                RebaseStep step;
+                step.id = commit.id;
+                step.subject = commit.subject;
+                step.author = commit.author;
+                step.message = texts.value(commit.id, commit.subject);
+                steps.append(step);
+            }
+            m_planFirst = firstId;
+            m_planRoot = root;
+            // "ahead" counts the commits not yet on the server; a longer plan reaches pushed ones.
+            const bool pushed = !m_status.upstream.isEmpty() && commits.size() > m_status.ahead;
+            m_rebasePlan->setPlan(steps, m_status.branch, pushed);
+            m_rightStack->setCurrentWidget(m_rebasePlan);
+        });
+    });
+}
+
+void RepoPage::startInteractiveRebase()
+{
+    const QList<RebaseStep> steps = m_rebasePlan->steps();
+    if (planProblem(steps) != PlanProblem::None)
+        return;
+    // The instruction list and the new messages are saved inside the repository's own .git
+    // folder: git reads them while it works, also after a stop on conflicts.
+    GitCommand where;
+    where.workDir = m_path;
+    where.args = {QStringLiteral("rev-parse"), QStringLiteral("--absolute-git-dir")};
+    m_queue->run(where, this, [this, steps](const GitResult &result) {
+        const QString folder = QDir(QString::fromUtf8(result.out).trimmed()).absoluteFilePath(QStringLiteral("vetka-rebase"));
+        QDir(folder).removeRecursively(); // leftovers of an earlier rebase
+        const RebaseScript script = buildRebaseScript(steps, folder);
+        const QString todoFile = folder + QStringLiteral("/todo");
+        bool saved = result.ok() && QDir().mkpath(folder);
+        const auto save = [&saved](const QString &path, const QByteArray &bytes) {
+            QFile file(path);
+            saved = saved && file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        save(todoFile, script.todo);
+        for (int i = 0; i < script.messages.size(); ++i)
+            save(rebaseMessageFile(folder, i), script.messages.at(i));
+        if (!saved) {
+            QMessageBox::warning(this, tr("Interactive rebase"), tr("Could not save the plan in %1.").arg(folder));
+            return;
+        }
+        m_rightStack->setCurrentIndex(0);
+        m_selectedCommit.clear();
+        runWrite(interactiveRebaseArguments(m_planFirst, m_planRoot, todoFile), tr("Interactive rebase"));
+    });
+}
+
 void RepoPage::createTag(const QString &commit)
 {
     // The tag goes on the given commit, else on the one selected in the history, else on the
@@ -1478,6 +1633,8 @@ void RepoPage::showSidebarMenu(const QPoint &position)
         if (name != m_status.branch) {
             menu.addAction(tr("Switch to %1").arg(name), this, [this, name] { checkout(name); });
             menu.addAction(tr("Merge %1 into %2").arg(name, m_status.branch), this, [this, name] { merge(name); });
+            menu.addAction(tr("Rebase %1 onto %2").arg(m_status.branch, name), this, [this, name] { rebase(name); })
+                ->setEnabled(!m_merging && !m_status.detached());
             menu.addSeparator();
             menu.addAction(tr("Delete %1…").arg(name), this, [this, name] {
                 // "-d" refuses to delete a branch whose commits are not merged anywhere.
@@ -1506,6 +1663,8 @@ void RepoPage::showSidebarMenu(const QPoint &position)
     }
     case SideRemoteBranch:
         menu.addAction(tr("Merge %1 into %2").arg(name, m_status.branch), this, [this, name] { merge(name); });
+        menu.addAction(tr("Rebase %1 onto %2").arg(m_status.branch, name), this, [this, name] { rebase(name); })
+            ->setEnabled(!m_merging && !m_status.detached());
         break;
     case SideTag:
         menu.addAction(tr("Delete tag %1…").arg(name), this, [this, name] {

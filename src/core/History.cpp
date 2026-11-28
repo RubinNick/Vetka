@@ -124,6 +124,19 @@ QStringList resetArguments(ResetMode mode, const QString &commitId)
     return {QStringLiteral("reset"), option, commitId};
 }
 
+QStringList rebaseArguments(const QString &onto)
+{
+    return {QStringLiteral("rebase"), onto};
+}
+
+QStringList rebaseContinueArguments()
+{
+    // Git would open a text editor to confirm the commit message; "core.editor=true" replaces the
+    // editor with a program that does nothing, so the message is kept as it is.
+    return {QStringLiteral("-c"), QStringLiteral("core.editor=true"), QStringLiteral("rebase"),
+            QStringLiteral("--continue")};
+}
+
 QList<Commit> parseLog(const QByteArray &output)
 {
     QList<Commit> commits;

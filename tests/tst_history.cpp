@@ -225,6 +225,61 @@ private slots:
         QVERIFY(QFile::exists(repo + QStringLiteral("/e.txt")));
     }
 
+    // Rebase a branch, once without trouble and once through a conflict.
+    void rebaseWorks()
+    {
+        if (QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty())
+            QSKIP("git is not installed");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString repo = dir.path();
+        const QStringList me = {QStringLiteral("-c"), QStringLiteral("user.name=T"), QStringLiteral("-c"),
+                                QStringLiteral("user.email=t@example.com")};
+        const auto save = [&](const QString &file, const QByteArray &text, const QString &message) {
+            writeFile(repo + QLatin1Char('/') + file, text);
+            git(repo, {QStringLiteral("add"), QStringLiteral("-A")});
+            git(repo, me + QStringList{QStringLiteral("commit"), QStringLiteral("-q"), QStringLiteral("-m"), message});
+        };
+        const auto headSubjects = [&] {
+            return QString::fromUtf8(git(repo, {QStringLiteral("log"), QStringLiteral("--format=%s")})).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        };
+        // Like git(), but a failure is expected and not reported.
+        const auto gitMayFail = [&](const QStringList &args) {
+            QProcess process;
+            process.setWorkingDirectory(repo);
+            process.start(QStandardPaths::findExecutable(QStringLiteral("git")), args);
+            process.waitForFinished(30000);
+            return process.exitCode();
+        };
+
+        git(repo, {QStringLiteral("init"), QStringLiteral("-q"), QStringLiteral("-b"), QStringLiteral("main")});
+        save(QStringLiteral("a.txt"), "a\n", QStringLiteral("first"));
+        git(repo, {QStringLiteral("switch"), QStringLiteral("-q"), QStringLiteral("-c"), QStringLiteral("side")});
+        save(QStringLiteral("b.txt"), "b\n", QStringLiteral("side: add b"));
+        save(QStringLiteral("a.txt"), "a from side\n", QStringLiteral("side: change a"));
+        git(repo, {QStringLiteral("switch"), QStringLiteral("-q"), QStringLiteral("main")});
+        save(QStringLiteral("c.txt"), "c\n", QStringLiteral("main: add c"));
+
+        // No conflict: side's two commits land on top of main's.
+        git(repo, {QStringLiteral("switch"), QStringLiteral("-q"), QStringLiteral("side")});
+        git(repo, me + rebaseArguments(QStringLiteral("main")));
+        QCOMPARE(headSubjects(), QStringList({QStringLiteral("side: change a"), QStringLiteral("side: add b"),
+                                              QStringLiteral("main: add c"), QStringLiteral("first")}));
+
+        // Conflict: main changes the same line, the rebase stops, we resolve and continue.
+        git(repo, {QStringLiteral("switch"), QStringLiteral("-q"), QStringLiteral("main")});
+        save(QStringLiteral("a.txt"), "a from main\n", QStringLiteral("main: change a"));
+        git(repo, {QStringLiteral("switch"), QStringLiteral("-q"), QStringLiteral("side")});
+        QVERIFY(gitMayFail(me + rebaseArguments(QStringLiteral("main"))) != 0);
+        QVERIFY(git(repo, {QStringLiteral("status"), QStringLiteral("--porcelain")}).contains("UU a.txt"));
+        writeFile(repo + QStringLiteral("/a.txt"), "a from both\n");
+        git(repo, {QStringLiteral("add"), QStringLiteral("a.txt")});
+        git(repo, me + rebaseContinueArguments());
+        QCOMPARE(headSubjects().first(), QStringLiteral("side: change a"));
+        QCOMPARE(headSubjects().size(), 5);
+        QCOMPARE(git(repo, {QStringLiteral("branch"), QStringLiteral("--show-current")}).trimmed(), QByteArray("side"));
+    }
+
     void parsesNameStatus()
     {
         QByteArray output;
