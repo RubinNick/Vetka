@@ -28,6 +28,17 @@ struct Commit {
 QStringList logArguments(int limit);
 QList<Commit> parseLog(const QByteArray &output);
 
+// Where a history search looks.
+enum class SearchField {
+    Message, // the commit message
+    Author,  // the author's name or e-mail
+    File,    // the path of a changed file
+    Content  // text that a commit added or removed inside a file
+};
+// The arguments for "git log" that list only the commits matching the text. The output has the
+// same shape as for logArguments(), so parseLog() reads it.
+QStringList searchArguments(SearchField field, const QString &text, int limit);
+
 // One piece of a branch line inside a history row. A row is split into an upper and a lower
 // half; a piece goes from one lane at the edge of the row to another lane at its middle.
 struct GraphLine {

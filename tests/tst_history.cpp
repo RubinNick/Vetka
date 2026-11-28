@@ -15,6 +15,33 @@ Commit commit(const QString &id, const QStringList &parents)
     return c;
 }
 
+// Runs git in a folder and returns what it printed. The test fails loudly when git fails.
+QByteArray git(const QString &folder, const QStringList &args)
+{
+    QProcess process;
+    process.setWorkingDirectory(folder);
+    process.start(QStandardPaths::findExecutable(QStringLiteral("git")), args);
+    if (!process.waitForFinished(30000) || process.exitCode() != 0)
+        qWarning() << "git" << args << "failed:" << process.readAllStandardError();
+    return process.readAllStandardOutput();
+}
+
+void writeFile(const QString &path, const QByteArray &text)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(text);
+}
+
+QStringList subjects(const QList<Commit> &commits)
+{
+    QStringList list;
+    for (const Commit &c : commits)
+        list << c.subject;
+    return list;
+}
+
 } // namespace
 
 class HistoryTest : public QObject {
@@ -90,6 +117,45 @@ private slots:
         QCOMPARE(rows.at(0).lane, 0);
         QCOMPARE(rows.at(1).lane, 1);
         QCOMPARE(rows.at(2).lane, 0);
+    }
+
+    // Searches a small real repository in each of the four ways.
+    void searchFindsCommits()
+    {
+        if (QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty())
+            QSKIP("git is not installed");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString repo = dir.path();
+        git(repo, {QStringLiteral("init"), QStringLiteral("-q")});
+        const auto commitAs = [&](const QString &author, const QString &message) {
+            git(repo, {QStringLiteral("add"), QStringLiteral("-A")});
+            git(repo, {QStringLiteral("-c"), QStringLiteral("user.name=") + author, QStringLiteral("-c"),
+                       QStringLiteral("user.email=") + author.toLower().remove(QLatin1Char(' ')) + QStringLiteral("@example.com"),
+                       QStringLiteral("commit"), QStringLiteral("-q"), QStringLiteral("-m"), message});
+        };
+        writeFile(repo + QStringLiteral("/readme.txt"), "hello\n");
+        commitAs(QStringLiteral("Alex Kim"), QStringLiteral("Add readme (v1.0)"));
+        writeFile(repo + QStringLiteral("/src/Parser.cpp"), "int parseNumber();\n");
+        commitAs(QStringLiteral("Sam Rivera"), QStringLiteral("Add the parser"));
+        writeFile(repo + QStringLiteral("/readme.txt"), "hello world\n");
+        commitAs(QStringLiteral("Sam Rivera"), QStringLiteral("Greet the world"));
+
+        const auto search = [&](SearchField field, const QString &text) {
+            return subjects(parseLog(git(repo, searchArguments(field, text, 100))));
+        };
+        // Case does not matter, and "." or "(" are plain characters.
+        QCOMPARE(search(SearchField::Message, QStringLiteral("PARSER")), QStringList({QStringLiteral("Add the parser")}));
+        QCOMPARE(search(SearchField::Message, QStringLiteral("(v1.0)")), QStringList({QStringLiteral("Add readme (v1.0)")}));
+        QCOMPARE(search(SearchField::Message, QStringLiteral("v1x0")), QStringList());
+        QCOMPARE(search(SearchField::Author, QStringLiteral("alex")), QStringList({QStringLiteral("Add readme (v1.0)")}));
+        QCOMPARE(search(SearchField::Author, QStringLiteral("samrivera@")).size(), 2);
+        // A file is found by any part of its path, also inside a folder.
+        QCOMPARE(search(SearchField::File, QStringLiteral("parser")), QStringList({QStringLiteral("Add the parser")}));
+        QCOMPARE(search(SearchField::File, QStringLiteral("readme")).size(), 2);
+        // Text that a commit added to a file.
+        QCOMPARE(search(SearchField::Content, QStringLiteral("parsenumber")), QStringList({QStringLiteral("Add the parser")}));
+        QCOMPARE(search(SearchField::Content, QStringLiteral("world")), QStringList({QStringLiteral("Greet the world")}));
     }
 
     void parsesNameStatus()

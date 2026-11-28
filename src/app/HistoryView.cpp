@@ -5,6 +5,7 @@
 #include <QApplication>
 #include <QDateTime>
 #include <QPainter>
+#include <QTreeView>
 #include <QPainterPath>
 
 namespace vetka {
@@ -207,7 +208,9 @@ void HistoryDelegate::paintDescription(QPainter *painter, const QStyleOptionView
     const bool selected = option.state & QStyle::State_Selected;
     const QColor ink = option.palette.color(selected ? QPalette::HighlightedText : QPalette::Text);
     const bool dark = Theme::isDark();
-    int x = option.rect.left() + 4;
+    // Without the Graph column (search results) the text would touch the edge of the table.
+    const auto *view = qobject_cast<const QTreeView *>(option.widget);
+    int x = option.rect.left() + (view && view->isColumnHidden(HistoryModel::Graph) ? 12 : 4);
     const int centerY = option.rect.center().y();
 
     QFont small = option.font;
