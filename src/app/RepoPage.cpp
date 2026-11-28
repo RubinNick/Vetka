@@ -8,6 +8,7 @@
 
 #include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QFontDatabase>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -172,7 +173,7 @@ RepoPage::RepoPage(const QString &path, const GitContext &context, QWidget *pare
     m_commitNow->setObjectName(QStringLiteral("Primary"));
     connect(m_commitNow, &QPushButton::clicked, this, &RepoPage::commit);
     connect(m_message, &QPlainTextEdit::textChanged, this, [this] {
-        m_commitNow->setEnabled(m_status.staged > 0 && !m_message->toPlainText().trimmed().isEmpty());
+        updateCommitButton();
     });
     m_commitBox = new QFrame(this);
     m_commitBox->setObjectName(QStringLiteral("StatusStrip"));
@@ -300,15 +301,18 @@ QWidget *RepoPage::buildToolbar()
     };
     const QString later = tr("Not built yet. Planned for a later milestone.");
     QToolButton *branch = flat(tr("Branch"), tr("Create a new branch here"));
-    QToolButton *merge = flat(tr("Merge"), later);
-    QToolButton *stash = flat(tr("Stash"), later);
-    QToolButton *discard = flat(tr("Discard"), later);
-    QToolButton *tag = flat(tr("Tag"), later);
+    m_mergeButton = flat(tr("Merge"), tr("Bring another branch's commits into this one"));
+    m_stashButton = flat(tr("Stash"), tr("Put all changes aside for later and get a clean folder"));
+    m_discardButton = flat(tr("Discard"), tr("Throw away changes in the selected files"));
+    QToolButton *tag = flat(tr("Tag"), tr("Give the selected commit a name, for example a version"));
     QToolButton *terminal = flat(tr("Terminal"), tr("Open a terminal in the repository folder"));
     QToolButton *explorer = flat(tr("Explorer"), tr("Show the repository folder in the file manager"));
     QToolButton *settings = flat(tr("Settings"), later);
-    for (QToolButton *button : {merge, stash, discard, tag, settings})
-        button->setEnabled(false);
+    settings->setEnabled(false);
+    connect(m_mergeButton, &QToolButton::clicked, this, [this] { merge(); });
+    connect(m_stashButton, &QToolButton::clicked, this, &RepoPage::stash);
+    connect(m_discardButton, &QToolButton::clicked, this, &RepoPage::discard);
+    connect(tag, &QToolButton::clicked, this, &RepoPage::createTag);
     connect(branch, &QToolButton::clicked, this, &RepoPage::createBranch);
     connect(terminal, &QToolButton::clicked, this, &RepoPage::openTerminal);
     connect(explorer, &QToolButton::clicked, this,
@@ -325,7 +329,7 @@ QWidget *RepoPage::buildToolbar()
     layout->addWidget(m_pushButton);
     layout->addWidget(fetch);
     layout->addWidget(divider(this));
-    for (QToolButton *button : {branch, merge, stash, discard, tag})
+    for (QToolButton *button : {branch, m_mergeButton, m_stashButton, m_discardButton, tag})
         layout->addWidget(button);
     layout->addStretch(1);
     for (QToolButton *button : {terminal, explorer, settings})
@@ -344,6 +348,8 @@ QWidget *RepoPage::buildSidebar()
     m_sidebar->setFrameShape(QFrame::NoFrame);
     m_sidebar->setMinimumWidth(160);
     m_sidebar->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_sidebar->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_sidebar, &QTreeWidget::customContextMenuRequested, this, &RepoPage::showSidebarMenu);
     connect(m_sidebar, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item) { sidebarClicked(item); });
     connect(m_sidebar, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem *item) { sidebarActivated(item); });
@@ -419,6 +425,8 @@ QWidget *RepoPage::buildFilePanels()
             return;
         QMenu menu(this);
         menu.addAction(tr("Stage selected"), this, [this] { stagePaths(selectedPaths(m_secondList)); });
+        menu.addSeparator();
+        menu.addAction(tr("Discard changes…"), this, &RepoPage::discard);
         menu.exec(m_secondList->viewport()->mapToGlobal(position));
     });
 
@@ -477,6 +485,47 @@ void RepoPage::refresh()
         parts->remotes = result;
         done();
     });
+    // While a merge waits on conflicts, git keeps a marker called MERGE_HEAD.
+    GitCommand merging;
+    merging.workDir = m_path;
+    merging.args = {QStringLiteral("rev-parse"), QStringLiteral("-q"), QStringLiteral("--verify"),
+                    QStringLiteral("MERGE_HEAD")};
+    m_queue->run(merging, this, [this](const GitResult &result) {
+        m_merging = result.ok();
+        m_mergeButton->setText(m_merging ? tr("Abort merge") : tr("Merge"));
+        updateCommitButton();
+        // After "Abort merge" the message git suggested for the merge is no longer wanted.
+        if (!m_merging && !m_mergeMessage.isEmpty() && m_message->toPlainText() == m_mergeMessage)
+            m_message->clear();
+        if (!m_merging)
+            m_mergeMessage.clear();
+        if (!m_merging || !m_message->toPlainText().isEmpty())
+            return;
+        // Git has already prepared a message for the merge commit; offer it in the message box.
+        GitCommand where;
+        where.workDir = m_path;
+        where.args = {QStringLiteral("rev-parse"), QStringLiteral("--git-path"), QStringLiteral("MERGE_MSG")};
+        m_queue->run(where, this, [this](const GitResult &location) {
+            QFile file(QDir(m_path).absoluteFilePath(QString::fromUtf8(location.out).trimmed()));
+            QString text = tr("Merge");
+            if (location.ok() && file.open(QIODevice::ReadOnly)) {
+                // Lines starting with "#" are git's notes to the user, not part of the message.
+                QStringList lines;
+                const QStringList all = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+                for (const QString &line : all) {
+                    if (!line.startsWith(QLatin1Char('#')))
+                        lines << line;
+                }
+                if (!lines.join(QLatin1Char('\n')).trimmed().isEmpty())
+                    text = lines.join(QLatin1Char('\n')).trimmed();
+            }
+            if (m_merging && m_message->toPlainText().isEmpty()) {
+                m_mergeMessage = text;
+                m_message->setPlainText(text);
+            }
+        });
+    });
+
     GitCommand stashes;
     stashes.workDir = m_path;
     stashes.args = {QStringLiteral("stash"), QStringLiteral("list"), QStringLiteral("--format=%gd: %gs")};
@@ -503,7 +552,9 @@ void RepoPage::onStatus(const GitResult &result)
     m_pullButton->setText(m_status.behind > 0 ? tr("↓ Pull  (%1)").arg(m_status.behind) : tr("↓ Pull"));
     if (m_fileStatusItem)
         m_fileStatusItem->setText(0, pending > 0 ? tr("File status  (%1)").arg(pending) : tr("File status"));
-    m_commitNow->setEnabled(m_status.staged > 0 && !m_message->toPlainText().trimmed().isEmpty());
+    updateCommitButton();
+    m_stashButton->setEnabled(pending > 0);
+    m_discardButton->setEnabled(m_status.unstaged + m_status.untracked + m_status.conflicted > 0);
 
     if (m_showingWorkingCopy)
         fillWorkingLists();
@@ -551,6 +602,7 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
             remoteBranches << name.mid(13);
     }
     m_localBranches = branches;
+    m_remoteBranches = remoteBranches;
     m_remotes = QString::fromUtf8(remotes.out).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     const QStringList stashList = QString::fromUtf8(stashes.out).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
 
@@ -853,11 +905,33 @@ void RepoPage::runWrite(const QStringList &args, const QString &what, const QByt
             m_statusText->setText(tr("%1: cancelled").arg(what));
         } else {
             m_statusText->setText(tr("%1: failed").arg(what));
-            const QString error = QString::fromUtf8(result.err).trimmed();
+            // Git writes some explanations, such as merge conflicts, to its normal output.
+            const QString output = QString::fromUtf8(result.out).trimmed();
+            QString error = QString::fromUtf8(result.err).trimmed();
+            if (output.contains(QLatin1String("CONFLICT"))) {
+                m_statusText->setText(tr("%1: stopped on conflicts").arg(what));
+                error = tr("The merge stopped because some files were changed on both sides.\n\n"
+                           "Open the files marked U under \"Unstaged files\", fix them, double-click each to "
+                           "mark it resolved, then commit. Or press \"Abort merge\" to go back.\n\n%1")
+                            .arg(output.right(800));
+            } else if (error.isEmpty()) {
+                error = output;
+            }
             QMessageBox::warning(this, what, error.isEmpty() ? tr("Git reported an error.") : error.right(1200));
         }
         refresh();
     });
+}
+
+bool RepoPage::canCommit() const
+{
+    // A merge whose conflicts are all resolved can be committed even when nothing else is staged.
+    return m_status.conflicted == 0 && (m_status.staged > 0 || m_merging);
+}
+
+void RepoPage::updateCommitButton()
+{
+    m_commitNow->setEnabled(canCommit() && !m_message->toPlainText().trimmed().isEmpty());
 }
 
 void RepoPage::stagePaths(const QStringList &paths)
@@ -879,7 +953,7 @@ void RepoPage::unstagePaths(const QStringList &paths)
 void RepoPage::commit()
 {
     const QString message = m_message->toPlainText().trimmed();
-    if (message.isEmpty() || m_status.staged == 0)
+    if (message.isEmpty() || !canCommit())
         return;
     // The message goes to git through its input, so any characters are safe.
     GitCommand command;
@@ -938,6 +1012,179 @@ void RepoPage::checkout(const QString &branch)
 {
     if (branch != m_status.branch)
         runWrite({QStringLiteral("switch"), branch}, tr("Switch to %1").arg(branch));
+}
+
+bool RepoPage::confirm(const QString &title, const QString &text, const QString &actionLabel)
+{
+    QMessageBox box(QMessageBox::Warning, title, text, QMessageBox::Cancel, this);
+    QPushButton *action = box.addButton(actionLabel, QMessageBox::DestructiveRole);
+    box.setDefaultButton(QMessageBox::Cancel); // Enter must never destroy work by accident
+    box.exec();
+    return box.clickedButton() == action;
+}
+
+void RepoPage::discard()
+{
+    // Works on the files selected under "Unstaged files"; with nothing selected, on all of them.
+    QList<QListWidgetItem *> items = m_showingWorkingCopy ? m_secondList->selectedItems()
+                                                          : QList<QListWidgetItem *>();
+    const bool everything = items.isEmpty();
+    QStringList tracked, untracked;
+    if (everything) {
+        for (const StatusEntry &file : std::as_const(m_status.files)) {
+            if (file.work == QLatin1Char('?'))
+                untracked << file.path;
+            else if (file.unstaged() && file.work != QLatin1Char('U')) // conflicts: use "Abort merge"
+                tracked << file.path;
+        }
+    } else {
+        for (const QListWidgetItem *item : std::as_const(items)) {
+            const QString path = item->data(NameRole).toString();
+            const QChar letter = item->data(LetterRole).toChar();
+            if (letter != QLatin1Char('U'))
+                (letter == QLatin1Char('?') ? untracked : tracked) << path;
+        }
+    }
+    if (tracked.isEmpty() && untracked.isEmpty())
+        return;
+
+    QString text = everything ? tr("Discard ALL unstaged changes in this repository?")
+                              : tr("Discard the changes in the %n selected file(s)?", nullptr,
+                                   static_cast<int>(tracked.size() + untracked.size()));
+    if (!untracked.isEmpty())
+        text += QLatin1Char('\n') + tr("%n new file(s) will be deleted from disk.", nullptr,
+                                       static_cast<int>(untracked.size()));
+    text += QStringLiteral("\n\n") + tr("This cannot be undone.");
+    if (!confirm(tr("Discard changes"), text, tr("Discard")))
+        return;
+
+    if (!tracked.isEmpty()) {
+        runWrite(QStringList{QStringLiteral("restore"), QStringLiteral("--worktree"), QStringLiteral("--")}
+                     + tracked,
+                 tr("Discard"));
+    }
+    if (!untracked.isEmpty()) {
+        runWrite(QStringList{QStringLiteral("clean"), QStringLiteral("-f"), QStringLiteral("-d"),
+                             QStringLiteral("--")}
+                     + untracked,
+                 tr("Discard"));
+    }
+}
+
+void RepoPage::stash()
+{
+    bool accepted = false;
+    const QString note = QInputDialog::getText(this, tr("Stash changes"),
+                                               tr("All changes, including new files, are put aside and the "
+                                                  "folder becomes clean.\nNote (optional):"),
+                                               QLineEdit::Normal, QString(), &accepted)
+                             .trimmed();
+    if (!accepted)
+        return;
+    QStringList args{QStringLiteral("stash"), QStringLiteral("push"), QStringLiteral("--include-untracked")};
+    if (!note.isEmpty())
+        args << QStringLiteral("-m") << note;
+    runWrite(args, tr("Stash"));
+}
+
+void RepoPage::merge(const QString &branch)
+{
+    if (m_merging) {
+        if (confirm(tr("Abort merge"),
+                    tr("Stop the merge and go back to how the branch was before it started?"), tr("Abort merge")))
+            runWrite({QStringLiteral("merge"), QStringLiteral("--abort")}, tr("Abort merge"));
+        return;
+    }
+
+    QString chosen = branch;
+    if (chosen.isEmpty()) {
+        QStringList choices;
+        for (const QString &name : m_localBranches + m_remoteBranches) {
+            if (name != m_status.branch)
+                choices << name;
+        }
+        if (choices.isEmpty()) {
+            QMessageBox::information(this, tr("Merge"), tr("There is no other branch to merge."));
+            return;
+        }
+        bool accepted = false;
+        chosen = QInputDialog::getItem(this, tr("Merge"),
+                                       tr("Merge this branch into %1:").arg(m_status.branch), choices, 0, false,
+                                       &accepted);
+        if (!accepted)
+            return;
+    }
+    // "--no-edit" keeps git from opening a text editor for the merge message.
+    runWrite({QStringLiteral("merge"), QStringLiteral("--no-edit"), chosen}, tr("Merge %1").arg(chosen));
+}
+
+void RepoPage::createTag()
+{
+    // The tag goes on the commit selected in the history, or on the current commit.
+    const QString target = m_showingWorkingCopy ? QString() : m_shownCommit;
+    bool accepted = false;
+    const QString name = QInputDialog::getText(this, tr("New tag"),
+                                               target.isEmpty() ? tr("Tag name for the current commit")
+                                                                : tr("Tag name for commit %1").arg(target.left(7)),
+                                               QLineEdit::Normal, QString(), &accepted)
+                             .trimmed();
+    if (!accepted || name.isEmpty())
+        return;
+    QStringList args{QStringLiteral("tag"), QStringLiteral("--"), name};
+    if (!target.isEmpty())
+        args << target;
+    runWrite(args, tr("Tag"));
+}
+
+void RepoPage::showSidebarMenu(const QPoint &position)
+{
+    QTreeWidgetItem *item = m_sidebar->itemAt(position);
+    if (!item)
+        return;
+    const QString name = item->data(0, NameRole).toString();
+    QMenu menu(this);
+    switch (item->data(0, KindRole).toInt()) {
+    case SideBranch:
+        if (name != m_status.branch) {
+            menu.addAction(tr("Switch to %1").arg(name), this, [this, name] { checkout(name); });
+            menu.addAction(tr("Merge %1 into %2").arg(name, m_status.branch), this, [this, name] { merge(name); });
+            menu.addSeparator();
+            menu.addAction(tr("Delete %1…").arg(name), this, [this, name] {
+                // "-d" refuses to delete a branch whose commits are not merged anywhere.
+                if (confirm(tr("Delete branch"), tr("Delete the branch %1?").arg(name), tr("Delete")))
+                    runWrite({QStringLiteral("branch"), QStringLiteral("-d"), QStringLiteral("--"), name},
+                             tr("Delete branch"));
+            });
+        }
+        break;
+    case SideRemoteBranch:
+        menu.addAction(tr("Merge %1 into %2").arg(name, m_status.branch), this, [this, name] { merge(name); });
+        break;
+    case SideTag:
+        menu.addAction(tr("Delete tag %1…").arg(name), this, [this, name] {
+            if (confirm(tr("Delete tag"), tr("Delete the tag %1?").arg(name), tr("Delete")))
+                runWrite({QStringLiteral("tag"), QStringLiteral("-d"), QStringLiteral("--"), name}, tr("Delete tag"));
+        });
+        break;
+    case SideStash: {
+        // A row reads "stash@{0}: note"; git wants the part before the colon.
+        const QString ref = name.section(QLatin1Char(':'), 0, 0);
+        menu.addAction(tr("Apply and keep"), this,
+                       [this, ref] { runWrite({QStringLiteral("stash"), QStringLiteral("apply"), ref}, tr("Apply stash")); });
+        menu.addAction(tr("Apply and remove"), this,
+                       [this, ref] { runWrite({QStringLiteral("stash"), QStringLiteral("pop"), ref}, tr("Apply stash")); });
+        menu.addSeparator();
+        menu.addAction(tr("Delete stash…"), this, [this, ref, name] {
+            if (confirm(tr("Delete stash"), tr("Delete %1? Its changes are lost.").arg(name), tr("Delete")))
+                runWrite({QStringLiteral("stash"), QStringLiteral("drop"), ref}, tr("Delete stash"));
+        });
+        break;
+    }
+    default:
+        break;
+    }
+    if (!menu.isEmpty())
+        menu.exec(m_sidebar->viewport()->mapToGlobal(position));
 }
 
 void RepoPage::sidebarClicked(QTreeWidgetItem *item)

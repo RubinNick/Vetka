@@ -47,6 +47,8 @@ QList<RefLabel> parseDecoration(const QString &text)
 QStringList logArguments(int limit)
 {
     return {QStringLiteral("log"),
+            // Stashes are stored as hidden commits; they have their own list in the sidebar.
+            QStringLiteral("--exclude=refs/stash"),
             QStringLiteral("--all"),
             QStringLiteral("--date-order"),
             QStringLiteral("-n"),
