@@ -1,6 +1,7 @@
 add_executable(vetka WIN32 MACOSX_BUNDLE
     main.cpp
     CloneDialog.cpp CloneDialog.h
+    ConflictEditor.cpp ConflictEditor.h
     DiffView.cpp DiffView.h
     HistoryView.cpp HistoryView.h
     RebasePlanView.cpp RebasePlanView.h

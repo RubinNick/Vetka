@@ -1,5 +1,6 @@
 #include "RepoPage.h"
 
+#include "ConflictEditor.h"
 #include "DiffView.h"
 #include "HistoryView.h"
 #include "RebasePlanView.h"
@@ -316,6 +317,13 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
     m_rightStack = new QStackedWidget(this);
     m_rightStack->addWidget(right);
     m_rightStack->addWidget(m_rebasePlan);
+    m_conflictEditor = new ConflictEditor(this);
+    connect(m_conflictEditor, &ConflictEditor::cancelled, this, [this] { m_rightStack->setCurrentIndex(0); });
+    connect(m_conflictEditor, &ConflictEditor::resolved, this, [this](const QString &path) {
+        m_rightStack->setCurrentIndex(0);
+        stagePaths({path}); // staging a file is how git is told "this conflict is resolved"
+    });
+    m_rightStack->addWidget(m_conflictEditor);
     body->addWidget(m_rightStack);
     body->setStretchFactor(0, 0);
     body->setStretchFactor(1, 1);
@@ -503,8 +511,13 @@ QWidget *RepoPage::buildFilePanels()
         if (m_showingWorkingCopy)
             unstagePaths({item->data(NameRole).toString()});
     });
-    connect(m_secondList, &QListWidget::itemDoubleClicked, this,
-            [this](QListWidgetItem *item) { stagePaths({item->data(NameRole).toString()}); });
+    connect(m_secondList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        // A file in conflict opens the conflict editor; any other file is staged.
+        if (item->data(LetterRole).toChar() == QLatin1Char('U'))
+            openConflictEditor(item->data(NameRole).toString());
+        else
+            stagePaths({item->data(NameRole).toString()});
+    });
     connect(m_firstList, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
         if (item)
             showFileDiff(m_firstList);
@@ -538,6 +551,10 @@ QWidget *RepoPage::buildFilePanels()
                 conflicted << item->data(NameRole).toString();
         }
         if (!conflicted.isEmpty()) {
+            if (conflicted.size() == 1) {
+                const QString only = conflicted.first();
+                menu.addAction(tr("Resolve in the conflict editor…"), this, [this, only] { openConflictEditor(only); });
+            }
             QAction *mine = menu.addAction(tr("Resolve using my version"), this,
                                            [this, conflicted] { takeConflictSide(true, conflicted); });
             mine->setToolTip(rebasing() ? tr("Keep the file as it is in your commit that is being moved")
@@ -1189,15 +1206,15 @@ void RepoPage::runWrite(const QStringList &args, const QString &what, const QByt
             if (output.contains(QLatin1String("CONFLICT")) && isRebase) {
                 m_statusText->setText(tr("%1: stopped on conflicts").arg(what));
                 error = tr("The rebase stopped because some files were changed on both sides.\n\n"
-                           "Open the files marked U under \"Unstaged files\", fix them, double-click each to "
-                           "mark it resolved, then press \"Continue rebase\". This can happen once per commit "
+                           "Double-click each file marked U under \"Unstaged files\" to resolve it in the conflict "
+                           "editor, then press \"Continue rebase\". This can happen once per commit "
                            "being moved. Or press \"Abort rebase\" in the toolbar to go back.\n\n%1")
                             .arg(output.right(800));
             } else if (output.contains(QLatin1String("CONFLICT"))) {
                 m_statusText->setText(tr("%1: stopped on conflicts").arg(what));
                 error = tr("Git stopped because some files were changed on both sides.\n\n"
-                           "Open the files marked U under \"Unstaged files\", fix them, double-click each to "
-                           "mark it resolved, then commit. Or press the Abort button in the toolbar to go "
+                           "Double-click each file marked U under \"Unstaged files\" to resolve it in the conflict "
+                           "editor, then commit. Or press the Abort button in the toolbar to go "
                            "back.\n\n%1")
                             .arg(output.right(800));
             } else if (error.isEmpty()) {
@@ -1254,6 +1271,15 @@ void RepoPage::takeConflictSide(bool mine, const QStringList &paths)
         }
         stagePaths(paths); // marks the files resolved
     });
+}
+
+void RepoPage::openConflictEditor(const QString &path)
+{
+    QString problem;
+    if (m_conflictEditor->open(m_path, path, !rebasing(), m_status.branch, &problem))
+        m_rightStack->setCurrentWidget(m_conflictEditor);
+    else
+        QMessageBox::information(this, tr("Resolve conflicts"), problem);
 }
 
 void RepoPage::unstagePaths(const QStringList &paths)

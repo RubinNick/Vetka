@@ -25,6 +25,7 @@ class QTreeWidgetItem;
 namespace vetka {
 
 class AccountStore;
+class ConflictEditor;
 class DiffView;
 class GitOperation;
 class HistoryModel;
@@ -81,6 +82,8 @@ private:
     void unstagePaths(const QStringList &paths);
     // Resolves conflicted files by taking one whole side: the user's own work or the other one.
     void takeConflictSide(bool mine, const QStringList &paths);
+    // Opens the side-by-side editor for a file in conflict.
+    void openConflictEditor(const QString &path);
     void commit();
     bool canCommit() const;
     void updateCommitButton();
@@ -139,6 +142,7 @@ private:
     HistoryModel *m_model;
     QStackedWidget *m_rightStack; // the normal view, or the interactive rebase plan
     RebasePlanView *m_rebasePlan;
+    ConflictEditor *m_conflictEditor;
     QToolButton *m_branchPicker;
     QPushButton *m_commitButton;
     QPushButton *m_pushButton;

@@ -7,6 +7,7 @@ add_library(vetka_core STATIC
     GitExecutable.cpp GitExecutable.h
     GitOperation.cpp GitOperation.h
     GitTypes.h
+    Conflict.cpp Conflict.h
     History.cpp History.h
     Patch.cpp Patch.h
     RebasePlan.cpp RebasePlan.h

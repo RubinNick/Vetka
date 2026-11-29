@@ -30,6 +30,12 @@ void DiffView::setBlockActions(const QStringList &labels)
     placeButtons();
 }
 
+void DiffView::setBlockPrefix(const QString &prefix)
+{
+    m_prefix = prefix;
+    placeButtons();
+}
+
 void DiffView::resizeEvent(QResizeEvent *event)
 {
     QPlainTextEdit::resizeEvent(event);
@@ -63,7 +69,7 @@ void DiffView::placeButtons()
         QTextBlock block = firstVisibleBlock();
         int blockNumber = 0;
         for (QTextBlock before = document()->begin(); before.isValid() && before != block; before = before.next()) {
-            if (before.text().startsWith(QLatin1String("@@ ")))
+            if (before.text().startsWith(m_prefix))
                 ++blockNumber;
         }
         const int viewHeight = viewport()->height();
@@ -71,7 +77,7 @@ void DiffView::placeButtons()
             const QRectF area = blockBoundingGeometry(block).translated(contentOffset());
             if (area.top() > viewHeight)
                 break;
-            if (!block.text().startsWith(QLatin1String("@@ ")))
+            if (!block.text().startsWith(m_prefix))
                 continue;
             int right = viewport()->width() - 6;
             // Last label first, because the buttons are laid out from the right edge.

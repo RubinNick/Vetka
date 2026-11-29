@@ -18,6 +18,8 @@ public:
 
     // The buttons every block gets, left to right. An empty list removes all buttons.
     void setBlockActions(const QStringList &labels);
+    // Which lines count as block headers: those that start with this text. Normally "@@ ".
+    void setBlockPrefix(const QString &prefix);
 
 signals:
     // A button was pressed. "block" counts the blocks from 0; "action" is the position of the
@@ -33,6 +35,7 @@ private:
     QPushButton *buttonAt(int position);
 
     QStringList m_labels;
+    QString m_prefix = QStringLiteral("@@ ");
     QList<QPushButton *> m_buttons; // reused while scrolling; only as many as fit on screen
 };
 
