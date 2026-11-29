@@ -25,7 +25,10 @@ struct Commit {
 };
 
 // The arguments for "git log" that produce what parseLog() reads. Newest commits first.
-QStringList logArguments(int limit);
+// "ref" picks whose history: empty for all branches and tags together, "HEAD" for what is checked
+// out, or a full name such as "refs/heads/main" or "refs/remotes/origin/main" for one branch
+// (looking at it this way does not switch to it).
+QStringList logArguments(int limit, const QString &ref = QString());
 QList<Commit> parseLog(const QByteArray &output);
 
 // Where a history search looks.

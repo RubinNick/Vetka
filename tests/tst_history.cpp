@@ -174,6 +174,13 @@ private slots:
             git(repo, me + QStringList{QStringLiteral("commit"), QStringLiteral("-q"), QStringLiteral("-m"), message});
         };
         const auto history = [&] { return parseLog(git(repo, logArguments(100))); };
+        // The history of one branch only, without switching to it.
+        const auto branchSubjects = [&](const QString &ref) {
+            QStringList list;
+            for (const Commit &c : parseLog(git(repo, logArguments(100, ref))))
+                list << c.subject;
+            return list;
+        };
         const auto find = [&](const QString &subject) {
             for (const Commit &c : history()) {
                 if (c.subject == subject)
@@ -191,6 +198,12 @@ private slots:
         save(QStringLiteral("b.txt"), "b\n", QStringLiteral("add b"));
         save(QStringLiteral("c.txt"), "c\n", QStringLiteral("add c"));
         git(repo, {QStringLiteral("switch"), QStringLiteral("-q"), QStringLiteral("main")});
+
+        // Looking at one branch: "side" from "main", without switching.
+        QCOMPARE(history().size(), 3); // everything
+        QCOMPARE(branchSubjects(QStringLiteral("HEAD")), QStringList({QStringLiteral("first")}));
+        QCOMPARE(branchSubjects(QStringLiteral("refs/heads/side")),
+                 QStringList({QStringLiteral("add c"), QStringLiteral("add b"), QStringLiteral("first")}));
 
         // Cherry-pick brings only that one commit over.
         git(repo, me + cherryPickArguments(find(QStringLiteral("add c"))));

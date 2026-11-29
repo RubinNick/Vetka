@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QFontDatabase>
 #include <QFrame>
+#include <QApplication>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -44,6 +45,7 @@
 #include <QStandardPaths>
 #include <QStyledItemDelegate>
 #include <QTextBlock>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
 #include <QTreeWidget>
@@ -211,6 +213,9 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
     m_diff = new DiffView(this);
     connect(m_diff, &DiffView::blockActionTriggered, this, &RepoPage::blockAction);
     m_diff->setObjectName(QStringLiteral("Diff"));
+    // Right-click: stage, unstage or discard only the selected lines.
+    m_diff->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_diff, &QWidget::customContextMenuRequested, this, &RepoPage::showDiffMenu);
     m_diff->setReadOnly(true);
     m_diff->setFrameShape(QFrame::NoFrame);
     m_diff->setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -301,10 +306,31 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
     connect(searchButton, &QPushButton::clicked, this, &RepoPage::loadHistory);
     connect(m_searchField, &QComboBox::currentIndexChanged, this, &RepoPage::loadHistory);
 
+    // --- Which branch the graph shows, above the table in History mode -------------------------
+    m_branchBar = new QWidget(this);
+    m_branchBar->setObjectName(QStringLiteral("PanelHeader"));
+    auto *branchLayout = new QHBoxLayout(m_branchBar);
+    branchLayout->setContentsMargins(10, 5, 10, 5);
+    branchLayout->setSpacing(8);
+    m_historyBranch = new QComboBox(m_branchBar);
+    m_historyBranch->setMinimumWidth(240);
+    m_historyBranch->setToolTip(tr("Look at the history of another branch without switching to it."));
+    m_historyBranch->addItem(tr("All branches"), QString());
+    branchLayout->addWidget(new QLabel(tr("Show"), m_branchBar));
+    branchLayout->addWidget(m_historyBranch);
+    branchLayout->addStretch(1);
+    // "activated" fires only when the user picks an entry, not when the list is refilled.
+    connect(m_historyBranch, &QComboBox::activated, this, [this] {
+        m_historyLimit = HistoryLimit;
+        m_selectedCommit.clear();
+        loadHistory();
+    });
+
     m_historyPanel = new QWidget(this);
     auto *historyLayout = new QVBoxLayout(m_historyPanel);
     historyLayout->setContentsMargins(0, 0, 0, 0);
     historyLayout->setSpacing(0);
+    historyLayout->addWidget(m_branchBar);
     historyLayout->addWidget(m_searchBar);
     historyLayout->addWidget(m_history, 1);
     // Shown under the table when git has more commits than were asked for.
@@ -523,6 +549,21 @@ QWidget *RepoPage::buildToolbar()
 
 QWidget *RepoPage::buildSidebar()
 {
+    // Coming back to Vetka from an editor or another program: files may have changed there, so
+    // read the repository again. Only the tab that is on screen does this.
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive && isVisible())
+            refresh();
+    });
+
+    // And while Vetka stays in front: every few seconds ask git for the status only, which is
+    // cheap, and re-read everything when the answer differs from the last one. That catches
+    // files saved in an editor and commits made on the command line.
+    auto *watch = new QTimer(this);
+    watch->setInterval(4000);
+    connect(watch, &QTimer::timeout, this, &RepoPage::checkForOutsideChanges);
+    watch->start();
+
     m_sidebar = new SideTree(this);
     m_sidebar->setObjectName(QStringLiteral("Side"));
     m_sidebar->setHeaderHidden(true);
@@ -760,6 +801,27 @@ void RepoPage::showEvent(QShowEvent *event)
         refresh();
 }
 
+void RepoPage::checkForOutsideChanges()
+{
+    // Not for hidden tabs, not while Vetka is in the background (coming back refreshes anyway),
+    // not while git is busy for us, and not under an open menu or dialog, which may still point
+    // at rows that a refresh would rebuild.
+    if (!isVisible() || m_watchBusy || m_running || QGuiApplication::applicationState() != Qt::ApplicationActive
+        || QApplication::activeModalWidget() || QApplication::activePopupWidget())
+        return;
+    GitCommand status;
+    // "--no-optional-locks": only look, never touch git's own files, so this background check
+    // cannot get in the way of a git command typed in a terminal at the same moment.
+    status.args = QStringList{QStringLiteral("--no-optional-locks")} + statusArguments();
+    status.workDir = m_path;
+    m_watchBusy = true;
+    m_queue->run(status, this, [this](const GitResult &result) {
+        m_watchBusy = false;
+        if (result.ok() && result.out != m_statusRaw)
+            refresh();
+    });
+}
+
 // --- Reading the repository ---------------------------------------------------------------------
 
 void RepoPage::refresh()
@@ -892,6 +954,7 @@ void RepoPage::onStatus(const GitResult &result)
         return;
     }
     m_status = parseStatus(result.out);
+    m_statusRaw = result.out; // kept to notice changes made outside Vetka
 
     const QString branch = m_status.detached() ? tr("detached %1").arg(m_status.headCommit.left(8))
                                                : m_status.branch;
@@ -929,7 +992,7 @@ void RepoPage::loadHistory()
         log.args = searchArguments(SearchField(m_searchField->currentData().toInt()), text, SearchLimit);
         m_searchInfo->setText(tr("Searching…"));
     } else {
-        log.args = logArguments(m_historyLimit);
+        log.args = logArguments(m_historyLimit, m_historyBranch->currentData().toString());
     }
     // "search" travels with the request: when the answer arrives after the user has switched
     // between History and Search, onLog() can tell that it is out of date.
@@ -999,6 +1062,28 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
     m_remoteBranches = remoteBranches;
     m_remotes = QString::fromUtf8(remotes.out).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
     const QStringList stashList = QString::fromUtf8(stashes.out).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+
+    // The "Show" list above the graph: same branches, keeping what was chosen if it still exists.
+    {
+        const QString chosen = m_historyBranch->currentData().toString();
+        m_historyBranch->clear();
+        m_historyBranch->addItem(tr("All branches"), QString());
+        m_historyBranch->addItem(m_status.detached() ? tr("Current commit") : tr("Current branch (%1)").arg(m_status.branch),
+                                 QStringLiteral("HEAD"));
+        if (!branches.isEmpty())
+            m_historyBranch->insertSeparator(m_historyBranch->count());
+        for (const QString &branch : std::as_const(branches))
+            m_historyBranch->addItem(branch, QStringLiteral("refs/heads/") + branch);
+        if (!remoteBranches.isEmpty())
+            m_historyBranch->insertSeparator(m_historyBranch->count());
+        for (const QString &branch : std::as_const(remoteBranches))
+            m_historyBranch->addItem(branch, QStringLiteral("refs/remotes/") + branch);
+        const int index = m_historyBranch->findData(chosen);
+        m_historyBranch->setCurrentIndex(qMax(0, index));
+        // The chosen branch was deleted: fall back to all branches and read the history again.
+        if (index < 0 && !chosen.isEmpty() && m_mode == Mode::History)
+            loadHistory();
+    }
 
     m_sidebar->clear();
     QFont headerFont = m_sidebar->font();
@@ -1101,6 +1186,7 @@ void RepoPage::setMode(Mode mode)
     m_rightStack->setCurrentIndex(0); // leave the rebase plan, if it was open
     m_historyPanel->setVisible(mode != Mode::FileStatus);
     m_searchBar->setVisible(mode == Mode::Search);
+    m_branchBar->setVisible(mode == Mode::History);
     m_history->setColumnHidden(HistoryModel::Graph, mode == Mode::Search);
     if (mode == Mode::FileStatus) {
         showWorkingCopy();
@@ -1383,6 +1469,60 @@ void RepoPage::blockAction(int block, int action)
     args << QStringLiteral("-");
     // Forget which file is shown so the diff is read again after the change.
     runWrite(args, what, patch);
+}
+
+void RepoPage::showDiffMenu(const QPoint &position)
+{
+    // The usual menu of a text view (Copy, Select All) with our entries on top.
+    QMenu *menu = m_diff->createStandardContextMenu();
+    QAction *top = menu->actions().value(0);
+
+    // The lines in question: the selection, or without one the line under the mouse.
+    QTextCursor cursor = m_diff->textCursor();
+    if (!cursor.hasSelection())
+        cursor = m_diff->cursorForPosition(position);
+    const QTextDocument *document = m_diff->document();
+    const int first = document->findBlock(cursor.selectionStart()).blockNumber();
+    const QTextBlock lastBlock = document->findBlock(cursor.selectionEnd());
+    int last = lastBlock.blockNumber();
+    // A selection that ends right at the start of a line does not include that line.
+    if (last > first && cursor.selectionEnd() == lastBlock.position())
+        --last;
+
+    // Only when the view shows git's output line for line can a line on screen be matched to
+    // a line of the patch.
+    const int shownLines = shownLineCount(m_diffRaw);
+    const bool lineForLine = shownLines > 0 && m_diffKind != DiffKind::Other
+                             && document->blockCount() == shownLines + (m_diffRaw.endsWith('\n') ? 1 : 0);
+    const bool staged = m_diffKind == DiffKind::Staged;
+    // Unstaging and discarding apply the patch backwards, which needs it built for that.
+    const QByteArray forward = lineForLine && !staged ? linesPatch(m_diffRaw, first, last, false) : QByteArray();
+    const QByteArray backward = lineForLine ? linesPatch(m_diffRaw, first, last, true) : QByteArray();
+    const bool one = first == last;
+
+    const auto add = [&](const QString &text, const QByteArray &patch, const QStringList &options, bool ask) {
+        auto *action = new QAction(text, menu);
+        action->setEnabled(!patch.isEmpty());
+        connect(action, &QAction::triggered, this, [this, text, patch, options, ask] {
+            if (ask && !confirm(text, tr("Throw away these changes in the file? This cannot be undone."), tr("Discard")))
+                return;
+            QStringList args = {QStringLiteral("apply"), QStringLiteral("--whitespace=nowarn")};
+            args << options << QStringLiteral("-");
+            runWrite(args, text, patch);
+        });
+        menu->insertAction(top, action);
+    };
+    if (staged) {
+        add(one ? tr("Unstage this line") : tr("Unstage selected lines"), backward,
+            {QStringLiteral("--cached"), QStringLiteral("--reverse")}, false);
+    } else if (m_diffKind == DiffKind::Unstaged) {
+        add(one ? tr("Stage this line") : tr("Stage selected lines"), forward, {QStringLiteral("--cached")}, false);
+        add(one ? tr("Discard this line") : tr("Discard selected lines"), backward, {QStringLiteral("--reverse")}, true);
+    }
+    if (m_diffKind != DiffKind::Other)
+        menu->insertSeparator(top);
+    menu->exec(m_diff->viewport()->mapToGlobal(position));
+    delete menu; // made with "new" by Qt, so it is ours to free
 }
 
 void RepoPage::runWrite(const QStringList &args, const QString &what, const QByteArray &stdinData)
