@@ -1,6 +1,7 @@
 # The core library holds all Git logic and has no UI code, so it can be tested on its own.
 add_library(vetka_core STATIC
     Accounts.cpp Accounts.h
+    Author.cpp Author.h
     AskpassBroker.cpp AskpassBroker.h
     AskpassProtocol.h
     GitContext.cpp GitContext.h

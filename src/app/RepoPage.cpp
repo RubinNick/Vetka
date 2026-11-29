@@ -1,9 +1,11 @@
 #include "RepoPage.h"
 
+#include "AuthorDialog.h"
 #include "ConflictEditor.h"
 #include "DiffView.h"
 #include "HistoryView.h"
 #include "RebasePlanView.h"
+#include "Shortcuts.h"
 #include "Theme.h"
 
 #include "core/Accounts.h"
@@ -28,11 +30,14 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QFileInfo>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QSettings>
+#include <QShortcut>
 #include <QShowEvent>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -59,10 +64,12 @@ constexpr int DiffLineLimit = 5000;
 enum Role {
     KindRole = Qt::UserRole + 1, // sidebar: what the row is
     NameRole,                    // sidebar: branch, tag or remote name; file lists: the path
+    TitleRole,                   // sidebar heading: its plain title, without arrow and count
+    CurrentRole,                 // sidebar: true on the branch that is checked out
     LetterRole,                  // file lists: git's status letter
     CommitRole,                  // sidebar: full ref name to find in the history
 };
-enum SideKind { SideHeader, SideFileStatus, SideHistory, SideSearch, SideBranch, SideTag, SideRemote, SideRemoteBranch, SideStash };
+enum SideKind { SideHeader, SideFileStatus, SideHistory, SideSearch, SideBranch, SideTag, SideRemote, SideRemoteBranch, SideStash, SideFolder };
 
 QColor letterColor(QChar letter)
 {
@@ -77,6 +84,29 @@ QColor letterColor(QChar letter)
 }
 
 // A file row: the status letter in its colour, then the path.
+// The sidebar tree. It marks the checked-out branch with a dot at the very left edge, at the
+// same place however deep the row is indented, so the eye finds it at once.
+class SideTree : public QTreeWidget {
+public:
+    using QTreeWidget::QTreeWidget; // take over the constructors of QTreeWidget
+
+protected:
+    // Qt calls this for every visible row; "override" replaces the inherited behaviour.
+    void drawRow(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        QTreeWidget::drawRow(painter, option, index);
+        if (!index.data(CurrentRole).toBool())
+            return;
+        const bool selected = selectionModel()->isSelected(index);
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(selected ? QColor(Qt::white) : Theme::accent());
+        painter->drawEllipse(QPointF(11, option.rect.center().y() + 0.5), 3.5, 3.5);
+        painter->restore();
+    }
+};
+
 class FileDelegate : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
@@ -209,7 +239,17 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
     auto *commitLayout = new QHBoxLayout(m_commitBox);
     commitLayout->setContentsMargins(10, 8, 10, 8);
     commitLayout->setSpacing(10);
-    commitLayout->addWidget(m_message, 1);
+    // Below the message: who the commit will be signed as. Click to change it.
+    m_authorButton = new QToolButton(this);
+    m_authorButton->setObjectName(QStringLiteral("Flat"));
+    m_authorButton->setToolTip(tr("The name and email written into your commits here. Click to change them, "
+                                  "for this repository only or as your default."));
+    connect(m_authorButton, &QToolButton::clicked, this, &RepoPage::chooseAuthor);
+    auto *messageColumn = new QVBoxLayout;
+    messageColumn->setSpacing(4);
+    messageColumn->addWidget(m_message);
+    messageColumn->addWidget(m_authorButton, 0, Qt::AlignLeft);
+    commitLayout->addLayout(messageColumn, 1);
     m_amend = new QCheckBox(tr("Amend last commit"), this);
     m_amend->setToolTip(tr("Replace the last commit instead of adding a new one: fix its message or add "
                            "the staged files to it."));
@@ -432,6 +472,36 @@ QWidget *RepoPage::buildToolbar()
     connect(explorer, &QToolButton::clicked, this,
             [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(m_path)); });
 
+    // --- Keyboard shortcuts -------------------------------------------------------------------
+    // A QShortcut belongs to this page and only reacts while the page is visible, so the tab in
+    // front is the one that answers. Pressing the keys does the same as clicking the button
+    // (click() does nothing while a button is disabled), and the tool tip shows the keys.
+    using shortcuts::Command;
+    const auto press = [this](Command command, QAbstractButton *button) {
+        button->setToolTip(shortcuts::withKeys(button->toolTip(), command));
+        connect(new QShortcut(shortcuts::sequence(command), this), &QShortcut::activated, button,
+                [button] { button->click(); });
+    };
+    press(Command::Commit, m_commitButton);
+    press(Command::Pull, m_pullButton);
+    press(Command::Push, m_pushButton);
+    press(Command::Fetch, fetch);
+    press(Command::Branch, branch);
+    press(Command::Merge, m_mergeButton);
+    press(Command::Stash, m_stashButton);
+    press(Command::Tag, tag);
+    const auto key = [this](Command command, auto &&action) {
+        connect(new QShortcut(shortcuts::sequence(command), this), &QShortcut::activated, this, action);
+    };
+    key(Command::FileStatus, [this] { setMode(Mode::FileStatus); });
+    key(Command::History, [this] { setMode(Mode::History); });
+    key(Command::Search, [this] { setMode(Mode::Search); });
+    key(Command::Refresh, [this] { refresh(); });
+    key(Command::CommitNow, [this] {
+        if (m_mode == Mode::FileStatus && m_rightStack->currentIndex() == 0)
+            m_commitNow->click();
+    });
+
     auto *strip = new QFrame(this);
     strip->setObjectName(QStringLiteral("ToolStrip"));
     auto *layout = new QHBoxLayout(strip);
@@ -453,7 +523,7 @@ QWidget *RepoPage::buildToolbar()
 
 QWidget *RepoPage::buildSidebar()
 {
-    m_sidebar = new QTreeWidget(this);
+    m_sidebar = new SideTree(this);
     m_sidebar->setObjectName(QStringLiteral("Side"));
     m_sidebar->setHeaderHidden(true);
     m_sidebar->setRootIsDecorated(false);
@@ -467,7 +537,98 @@ QWidget *RepoPage::buildSidebar()
     connect(m_sidebar, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *item) { sidebarClicked(item); });
     connect(m_sidebar, &QTreeWidget::itemDoubleClicked, this,
             [this](QTreeWidgetItem *item) { sidebarActivated(item); });
-    return m_sidebar;
+
+    // Typing here narrows branches, tags, remotes and stashes to the names that contain the text.
+    m_sideFilter = new QLineEdit(this);
+    m_sideFilter->setObjectName(QStringLiteral("SideFilter"));
+    m_sideFilter->setPlaceholderText(tr("Filter branches, tags…"));
+    m_sideFilter->setClearButtonEnabled(true);
+    connect(m_sideFilter, &QLineEdit::textChanged, this, [this] { applySidebarFilter(); });
+
+    // Which sections the user folded is remembered between runs, for all repositories.
+    const QStringList folded = QSettings().value(QStringLiteral("sidebar/collapsed")).toStringList();
+    m_collapsedSections = QSet<QString>(folded.begin(), folded.end());
+
+    auto *panel = new QFrame(this);
+    panel->setObjectName(QStringLiteral("SideBox"));
+    panel->setMinimumWidth(160);
+    auto *layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    auto *filterRow = new QHBoxLayout;
+    filterRow->setContentsMargins(8, 8, 8, 4);
+    filterRow->addWidget(m_sideFilter);
+    layout->addLayout(filterRow);
+    layout->addWidget(m_sidebar, 1);
+    return panel;
+}
+
+void RepoPage::applySidebarFilter()
+{
+    const QString filter = m_sideFilter->text().trimmed();
+    for (int i = 0; i < m_sidebar->topLevelItemCount(); ++i) {
+        QTreeWidgetItem *section = m_sidebar->topLevelItem(i);
+        const QString title = section->data(0, TitleRole).toString();
+        if (title.isEmpty())
+            continue; // WORKSPACE: always open, never filtered
+
+        int shown = 0;
+        for (int j = 0; j < section->childCount(); ++j)
+            filterSideItem(section->child(j), filter, false, shown);
+
+        // While a filter is typed every section opens, so that no match stays hidden.
+        const bool open = !filter.isEmpty() || !m_collapsedSections.contains(title);
+        section->setExpanded(open);
+        section->setText(0, QStringLiteral("%1 %2  %3").arg(open ? QStringLiteral("▾") : QStringLiteral("▸"), title)
+                                .arg(shown));
+    }
+}
+
+namespace {
+
+// True when the checked-out branch is somewhere below this folder row, however deep.
+bool holdsCheckedOutBranch(const QTreeWidgetItem *folder)
+{
+    for (int i = 0; i < folder->childCount(); ++i) {
+        const QTreeWidgetItem *child = folder->child(i);
+        const bool isFolder = child->data(0, KindRole).toInt() == SideFolder;
+        if (isFolder ? holdsCheckedOutBranch(child) : child->data(0, CurrentRole).toBool())
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+// Shows or hides one sidebar row and everything below it, and returns whether it is shown.
+// "int &shown" is a reference: the function adds to the caller's counter (like "ref int" in C#).
+bool RepoPage::filterSideItem(QTreeWidgetItem *item, const QString &filter, bool parentMatched, int &shown)
+{
+    const int kind = item->data(0, KindRole).toInt();
+    if (kind == SideFolder) {
+        // A folder is only a grouping: it shows while something inside it shows.
+        bool any = false;
+        for (int i = 0; i < item->childCount(); ++i)
+            any = filterSideItem(item->child(i), filter, parentMatched, shown) || any;
+        const bool open = !filter.isEmpty() || !m_collapsedSections.contains(item->data(0, NameRole).toString());
+        item->setHidden(!any);
+        item->setExpanded(open);
+        item->setText(0, (open ? QStringLiteral("▾ ") : QStringLiteral("▸ ")) + item->data(0, TitleRole).toString());
+        // A folded folder takes over the dot of the checked-out branch inside it.
+        item->setData(0, CurrentRole, !open && holdsCheckedOutBranch(item));
+        return any;
+    }
+
+    // A remote stays when one of its branches matches; a matching remote shows all its branches.
+    const bool match = parentMatched || item->data(0, NameRole).toString().contains(filter, Qt::CaseInsensitive);
+    bool anyChild = false;
+    int below = 0; // branches of a remote are not counted in the heading
+    for (int i = 0; i < item->childCount(); ++i)
+        anyChild = filterSideItem(item->child(i), filter, match, below) || anyChild;
+    const bool visible = match || anyChild;
+    item->setHidden(!visible);
+    shown += visible ? 1 : 0;
+    return visible;
 }
 
 QWidget *RepoPage::buildFilePanels()
@@ -607,6 +768,22 @@ void RepoPage::refresh()
     status.args = statusArguments();
     status.workDir = m_path;
     m_queue->run(status, this, [this](const GitResult &result) { onStatus(result); });
+
+    // Who commits here: the user's default author or one set for this repository.
+    GitCommand author;
+    author.args = authorSettingsArguments();
+    author.workDir = m_path;
+    m_queue->run(author, this, [this](const GitResult &result) {
+        // git ends with code 1 when nothing is set at all; that is an answer, not a failure.
+        m_authorSettings = parseAuthorSettings(QString::fromUtf8(result.out));
+        const Author effective = m_authorSettings.effective();
+        if (effective.name.isEmpty() || effective.email.isEmpty())
+            m_authorButton->setText(tr("Author not set · click to set"));
+        else if (m_authorSettings.usesRepositoryAuthor())
+            m_authorButton->setText(tr("Author: %1 · this repository only").arg(effective.display()));
+        else
+            m_authorButton->setText(tr("Author: %1").arg(effective.display()));
+    });
 
     // Branches, remotes and stashes are three small reads; the sidebar is rebuilt when all
     // three have answered.
@@ -828,8 +1005,12 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
     headerFont.setPointSizeF(headerFont.pointSizeF() * 0.85);
     headerFont.setBold(true);
     headerFont.setLetterSpacing(QFont::PercentageSpacing, 106);
-    const auto section = [&](const QString &title) {
+    const auto section = [&](const QString &title, bool foldable = true) {
         auto *item = new QTreeWidgetItem(m_sidebar, {title});
+        if (foldable) {
+            item->setData(0, TitleRole, title);
+            item->setToolTip(0, tr("Click to fold or unfold"));
+        }
         item->setData(0, KindRole, SideHeader);
         item->setFlags(Qt::ItemIsEnabled); // a heading cannot be selected
         item->setFont(0, headerFont);
@@ -844,7 +1025,32 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
         return item;
     };
 
-    QTreeWidgetItem *workspace = section(tr("WORKSPACE"));
+    // Puts "feature/login" below a folder row "feature" (made on first use), so long lists of
+    // branches stay short. "group" keeps folders of different sections and remotes apart.
+    const auto nested = [&](QTreeWidgetItem *parent, const QString &group, const QString &shownName,
+                            SideKind kind, const QString &name) {
+        const QStringList parts = shownName.split(QLatin1Char('/'));
+        QString key = QStringLiteral("folder:") + group;
+        for (int i = 0; i + 1 < parts.size(); ++i) {
+            key += QLatin1Char('/') + parts.at(i);
+            QTreeWidgetItem *folder = nullptr;
+            for (int j = 0; j < parent->childCount() && !folder; ++j) {
+                if (parent->child(j)->data(0, NameRole).toString() == key)
+                    folder = parent->child(j);
+            }
+            if (!folder) {
+                folder = new QTreeWidgetItem(parent, {parts.at(i)});
+                folder->setData(0, KindRole, SideFolder);
+                folder->setData(0, NameRole, key);
+                folder->setData(0, TitleRole, parts.at(i));
+                folder->setFlags(Qt::ItemIsEnabled); // like a heading: click folds, cannot be selected
+            }
+            parent = folder;
+        }
+        return entry(parent, parts.last(), kind, name);
+    };
+
+    QTreeWidgetItem *workspace = section(tr("WORKSPACE"), false);
     const int pending = m_status.pending();
     m_fileStatusItem = entry(workspace, pending > 0 ? tr("File status  (%1)").arg(pending) : tr("File status"),
                              SideFileStatus);
@@ -854,9 +1060,10 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
     QTreeWidgetItem *branchSection = section(tr("BRANCHES"));
     for (const QString &branch : std::as_const(branches)) {
         const bool current = branch == m_status.branch;
-        QTreeWidgetItem *item = entry(branchSection, current ? QStringLiteral("● ") + branch : branch,
-                                      SideBranch, branch);
+        QTreeWidgetItem *item = nested(branchSection, QStringLiteral("local"), branch, SideBranch, branch);
         if (current) {
+            item->setData(0, CurrentRole, true); // SideTree draws the dot
+            item->setToolTip(0, tr("%1 (checked out)").arg(branch));
             QFont bold = m_sidebar->font();
             bold.setBold(true);
             item->setFont(0, bold);
@@ -870,7 +1077,7 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
         QTreeWidgetItem *remoteItem = entry(remoteSection, remote, SideRemote, remote);
         for (const QString &branch : std::as_const(remoteBranches)) {
             if (branch.startsWith(remote + QLatin1Char('/')))
-                entry(remoteItem, branch.mid(remote.size() + 1), SideRemoteBranch, branch);
+                nested(remoteItem, remote, branch.mid(remote.size() + 1), SideRemoteBranch, branch);
         }
     }
     QTreeWidgetItem *stashSection = section(tr("STASHES"));
@@ -878,6 +1085,7 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
         entry(stashSection, stash, SideStash, stash);
 
     m_sidebar->expandAll();
+    applySidebarFilter();
     m_sidebar->setCurrentItem(m_mode == Mode::FileStatus ? m_fileStatusItem
                               : m_mode == Mode::Search ? m_searchItem : m_historyItem);
 }
@@ -1690,6 +1898,38 @@ void RepoPage::createTag(const QString &commit)
     runWrite(args, tr("Tag"));
 }
 
+void RepoPage::chooseAuthor()
+{
+    AuthorDialog dialog(m_authorSettings, QFileInfo(m_path).fileName(), this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    saveAuthor(saveAuthorArguments(dialog.perRepository(), dialog.author()));
+}
+
+// Runs the git commands one after another: each next one starts when the previous has ended.
+void RepoPage::saveAuthor(QList<QStringList> commands)
+{
+    if (commands.isEmpty()) {
+        m_statusText->setText(tr("Commit author saved."));
+        refresh();
+        return;
+    }
+    GitCommand command;
+    command.args = commands.takeFirst();
+    command.workDir = m_path;
+    command.write = true;
+    const QStringList args = command.args;
+    m_queue->run(command, this, [this, commands, args](const GitResult &result) {
+        if (!result.ok() && !mayFail(args)) {
+            QMessageBox::warning(this, tr("Commit author"),
+                                 tr("Could not save the author.\n\n%1").arg(QString::fromUtf8(result.err).trimmed()));
+            refresh();
+            return;
+        }
+        saveAuthor(commands);
+    });
+}
+
 void RepoPage::useAccount(const QString &host, const QString &username)
 {
     // Stored in this repository's own git settings as "credential.<host>.username".
@@ -1796,6 +2036,23 @@ void RepoPage::sidebarClicked(QTreeWidgetItem *item)
     case SideSearch:
         setMode(Mode::Search);
         break;
+    case SideFolder:
+    case SideHeader: {
+        // A click on a heading folds or unfolds its section. The highlighted row stays the
+        // view that is open, as a heading itself cannot be selected.
+        m_sidebar->setCurrentItem(m_mode == Mode::FileStatus ? m_fileStatusItem
+                                  : m_mode == Mode::Search ? m_searchItem : m_historyItem);
+        // Sections are remembered by their title, folders by their full path.
+        const bool folder = item->data(0, KindRole).toInt() == SideFolder;
+        const QString key = item->data(0, folder ? NameRole : TitleRole).toString();
+        if (key.isEmpty() || !m_sideFilter->text().trimmed().isEmpty())
+            break;
+        if (!m_collapsedSections.remove(key))
+            m_collapsedSections.insert(key);
+        QSettings().setValue(QStringLiteral("sidebar/collapsed"), QStringList(m_collapsedSections.values()));
+        applySidebarFilter();
+        break;
+    }
     default:
         break;
     }

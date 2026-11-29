@@ -1,10 +1,12 @@
 #pragma once
 
+#include "core/Author.h"
 #include "core/GitContext.h"
 #include "core/GitTypes.h"
 #include "core/History.h"
 #include "core/StatusParser.h"
 
+#include <QSet>
 #include <QPointer>
 #include <QWidget>
 
@@ -56,6 +58,10 @@ private:
 
     QWidget *buildToolbar();
     QWidget *buildSidebar();
+    void applySidebarFilter();
+    void chooseAuthor();
+    void saveAuthor(QList<QStringList> commands);
+    bool filterSideItem(QTreeWidgetItem *item, const QString &filter, bool parentMatched, int &shown);
     QWidget *buildFilePanels();
 
     void setMode(Mode mode);
@@ -151,6 +157,10 @@ private:
     QToolButton *m_stashButton;
     QToolButton *m_discardButton;
     QTreeWidget *m_sidebar;
+    QLineEdit *m_sideFilter = nullptr;
+    QToolButton *m_authorButton = nullptr;
+    AuthorSettings m_authorSettings; // commit author: default and this repository's own
+    QSet<QString> m_collapsedSections; // headings the user folded, by title
     QTreeWidgetItem *m_fileStatusItem = nullptr;
     QTreeWidgetItem *m_historyItem = nullptr;
     QTreeWidgetItem *m_searchItem = nullptr;
