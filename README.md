@@ -25,6 +25,12 @@ place, the everyday features are not there yet.
 - Qt 6.4 or newer (6.10 recommended), with the Widgets module
 - CMake 3.21 or newer and a C++20 compiler
 
+## Download
+
+CI builds an installer for Windows, a disk image for macOS and an AppImage for Linux on every
+run. See [packaging/README.md](packaging/README.md) for where to find them and how to start
+them while they are not signed yet.
+
 ## Build
 
 ### Windows
