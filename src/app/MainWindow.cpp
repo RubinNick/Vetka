@@ -2,6 +2,7 @@
 
 #include "RepoPage.h"
 #include "SettingsDialog.h"
+#include "Shortcuts.h"
 #include "Theme.h"
 #include "WelcomePage.h"
 
@@ -148,11 +149,31 @@ void MainWindow::buildMenu()
         m_menu->addAction(tr("&Settings…"), QKeySequence::Preferences, this, [this] { showSettings(); });
     settings->setMenuRole(QAction::PreferencesRole); // macOS moves it into the application menu
     m_menu->addSeparator();
+    using shortcuts::Command;
+    QAction *keys = m_menu->addAction(tr("&Keyboard shortcuts"), shortcuts::sequence(Command::ShowShortcuts),
+                                      this, &MainWindow::showShortcuts);
+    m_menu->addSeparator();
     QAction *quit = m_menu->addAction(tr("&Quit"), QKeySequence::Quit, this, &QWidget::close);
+
+    // Tab keys have no menu entry; an action without a menu still reacts to its keys.
+    const auto hidden = [this](Command command, auto &&run) {
+        auto *action = new QAction(this);
+        action->setShortcut(shortcuts::sequence(command));
+        connect(action, &QAction::triggered, this, run);
+        addAction(action);
+    };
+    hidden(Command::CloseTab, [this] { closeTab(m_tabs->currentIndex()); });
+    const auto step = [this](int by) {
+        const int count = m_tabs->count();
+        if (count > 1)
+            m_tabs->setCurrentIndex((m_tabs->currentIndex() + by + count) % count);
+    };
+    hidden(Command::NextTab, [step] { step(1); });
+    hidden(Command::PreviousTab, [step] { step(-1); });
 
     // A keyboard shortcut only works while its action belongs to a visible widget, and the
     // menu is hidden most of the time. So the window owns the actions too.
-    addActions({newTab, open, settings, quit});
+    addActions({newTab, open, settings, keys, quit});
 
 #ifdef Q_OS_MACOS
     // macOS keeps its menu bar at the top of the screen; the same commands appear there.
@@ -160,7 +181,23 @@ void MainWindow::buildMenu()
     file->addActions({newTab, open, settings, quit});
     QMenu *view = menuBar()->addMenu(tr("&View"));
     view->addMenu(theme);
+    QMenu *help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(keys);
 #endif
+}
+
+void MainWindow::showShortcuts()
+{
+    // A small two-column table, written as HTML because a message box can show that directly.
+    QString rows;
+    for (const shortcuts::Entry &entry : shortcuts::all()) {
+        rows += QStringLiteral("<tr><td style='padding:2px 24px 2px 0'><b>%1</b></td><td>%2</td></tr>")
+                    .arg(entry.keys.toHtmlEscaped(), entry.what.toHtmlEscaped());
+    }
+    QMessageBox box(QMessageBox::NoIcon, tr("Keyboard shortcuts"),
+                    QStringLiteral("<table>%1</table>").arg(rows), QMessageBox::Close, this);
+    box.setTextFormat(Qt::RichText);
+    box.exec();
 }
 
 void MainWindow::showSettings(bool accountsTab)

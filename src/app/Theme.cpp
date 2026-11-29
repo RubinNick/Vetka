@@ -219,6 +219,11 @@ QToolButton#Picker::menu-indicator { image: none; }
 QLineEdit#Search { background: @field; color: @text; border: 1px solid @btnline; border-radius: 4px;
     padding: 6px 10px; }
 QLineEdit#Search:focus { border-color: @accent; }
+#SideBox { background: @side; border: 0; border-right: 1px solid @line; }
+#SideBox QTreeWidget#Side { border-right: 0; }
+QLineEdit#SideFilter { background: @field; color: @text; border: 1px solid @btnline; border-radius: 4px;
+    padding: 4px 8px; }
+QLineEdit#SideFilter:focus { border-color: @accent; }
 
 QToolButton#SegLeft, QToolButton#SegRight {
     background: transparent; color: @muted; border: 1px solid @btnline; padding: 5px 14px; }

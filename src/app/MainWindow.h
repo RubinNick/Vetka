@@ -30,6 +30,7 @@ protected:
 
 private:
     void buildMenu();
+    void showShortcuts();
     void showSettings(bool accountsTab = false);
     void addWelcomeTab();
     // Tabs and pages are kept together by storing the page inside its tab.

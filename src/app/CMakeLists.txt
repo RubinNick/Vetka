@@ -1,4 +1,5 @@
 add_executable(vetka WIN32 MACOSX_BUNDLE
+    AuthorDialog.cpp AuthorDialog.h
     main.cpp
     CloneDialog.cpp CloneDialog.h
     ConflictEditor.cpp ConflictEditor.h
@@ -10,6 +11,7 @@ add_executable(vetka WIN32 MACOSX_BUNDLE
     MainWindow.cpp MainWindow.h
     RepoListDelegate.cpp RepoListDelegate.h
     RepoPage.cpp RepoPage.h
+    Shortcuts.cpp Shortcuts.h
     SettingsDialog.cpp SettingsDialog.h
     Theme.cpp Theme.h
     WelcomePage.cpp WelcomePage.h
