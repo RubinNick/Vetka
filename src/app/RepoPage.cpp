@@ -466,7 +466,7 @@ QWidget *RepoPage::buildToolbar()
     m_branchPicker = new QToolButton(this);
     m_branchPicker->setObjectName(QStringLiteral("Picker"));
     m_branchPicker->setPopupMode(QToolButton::InstantPopup);
-    m_branchPicker->setMinimumWidth(190);
+    m_branchPicker->setMinimumWidth(160);
     m_branchPicker->setToolTip(tr("Switch to another branch"));
     auto *branchMenu = new QMenu(m_branchPicker);
     m_branchPicker->setMenu(branchMenu);
@@ -569,7 +569,7 @@ QWidget *RepoPage::buildToolbar()
     strip->setObjectName(QStringLiteral("ToolStrip"));
     auto *layout = new QHBoxLayout(strip);
     layout->setContentsMargins(12, 7, 12, 7);
-    layout->setSpacing(8);
+    layout->setSpacing(6);
     layout->addWidget(m_branchPicker);
     layout->addWidget(m_commitButton);
     layout->addWidget(m_pullButton);
@@ -1851,8 +1851,28 @@ void RepoPage::showHistoryMenu(const QPoint &position)
 
 void RepoPage::checkout(const QString &branch)
 {
-    if (branch != m_status.branch)
+    if (branch == m_status.branch)
+        return;
+    // A double-click is easy to do by accident, so ask first.
+    QString text = m_status.detached() ? tr("Switch to %1?").arg(branch)
+                                       : tr("Switch from %1 to %2?").arg(m_status.branch, branch);
+    const int changed = m_status.staged + m_status.unstaged + m_status.conflicted;
+    if (changed > 0) {
+        text += QStringLiteral("\n\n")
+                + tr("You have uncommitted changes. They come along to %1; if they do not fit there, git "
+                     "refuses and nothing changes.").arg(branch);
+    }
+    if (ask(tr("Switch branch"), text, tr("Switch")))
         runWrite({QStringLiteral("switch"), branch}, tr("Switch to %1").arg(branch));
+}
+
+bool RepoPage::ask(const QString &title, const QString &text, const QString &actionLabel)
+{
+    QMessageBox box(QMessageBox::Question, title, text, QMessageBox::Cancel, this);
+    QPushButton *action = box.addButton(actionLabel, QMessageBox::AcceptRole);
+    box.setDefaultButton(action); // nothing is lost here, so Enter may confirm
+    box.exec();
+    return box.clickedButton() == action;
 }
 
 bool RepoPage::confirm(const QString &title, const QString &text, const QString &actionLabel)
@@ -1957,6 +1977,10 @@ void RepoPage::merge(const QString &branch)
         if (!accepted)
             return;
     }
+    if (!ask(tr("Merge"),
+             tr("Merge %1 into %2?\n\n%2 gets the commits of %1. %1 itself does not change.").arg(chosen, m_status.branch),
+             tr("Merge")))
+        return;
     // "--no-edit" keeps git from opening a text editor for the merge message.
     runWrite({QStringLiteral("merge"), QStringLiteral("--no-edit"), chosen}, tr("Merge %1").arg(chosen));
 }

@@ -143,6 +143,8 @@ private:
     void showSidebarMenu(const QPoint &position);
     // Asks "are you sure" for actions that lose work. Returns true when the user agrees.
     bool confirm(const QString &title, const QString &text, const QString &actionLabel);
+    // Asks "are you sure" for ordinary actions that lose nothing. Returns true when the user agrees.
+    bool ask(const QString &title, const QString &text, const QString &actionLabel);
 
     QString m_path;
     AccountStore *m_accounts;
