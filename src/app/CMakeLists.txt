@@ -50,6 +50,10 @@ elseif(APPLE)
         MACOSX_BUNDLE_ICON_FILE "vetka.icns"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}")
+    # git starts the password helper from the folder of the program, so it has to sit inside the
+    # .app bundle next to the main program.
+    add_custom_command(TARGET vetka POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:vetka-askpass> $<TARGET_FILE_DIR:vetka>)
 else()
     # Linux desktops find the icon and the launcher entry in these standard folders.
     include(GNUInstallDirs)
@@ -59,4 +63,12 @@ else()
         DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
     install(FILES ${VETKA_RESOURCES}/icons/vetka-256.png
         DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps RENAME vetka.png)
+endif()
+
+if(WIN32)
+    # "cmake --install" collects the two programs and the Visual C++ runtime DLLs in one flat
+    # folder. The packaging step then adds the Qt DLLs with windeployqt (see packaging/README.md).
+    install(TARGETS vetka vetka-askpass RUNTIME DESTINATION .)
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION .)
+    include(InstallRequiredSystemLibraries)
 endif()
