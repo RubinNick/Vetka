@@ -81,6 +81,8 @@ private:
     void setDiffText(const QString &text);
     // Stages, unstages or throws away one block of the file shown in the diff view.
     void blockAction(int block, int action);
+    void showDiffMenu(const QPoint &position);
+    void checkForOutsideChanges();
 
     // Runs a git command that changes something, reports failure, then refreshes.
     void runWrite(const QStringList &args, const QString &what, const QByteArray &stdinData = {});
@@ -139,6 +141,8 @@ private:
     // What the diff view shows, which decides the buttons on its blocks.
     enum class DiffKind { Other, Unstaged, Staged };
     DiffKind m_diffKind = DiffKind::Other;
+    QByteArray m_statusRaw; // git's last status answer, to notice changes made outside Vetka
+    bool m_watchBusy = false; // a background status check is running
     QByteArray m_diffRaw; // git's output for the shown file, exactly as printed
     QPointer<GitOperation> m_running;
 
@@ -158,6 +162,8 @@ private:
     QToolButton *m_discardButton;
     QTreeWidget *m_sidebar;
     QLineEdit *m_sideFilter = nullptr;
+    QWidget *m_branchBar = nullptr;      // "Show [branch]" above the history graph
+    QComboBox *m_historyBranch = nullptr; // which branch the graph shows; data is the ref name
     QToolButton *m_authorButton = nullptr;
     AuthorSettings m_authorSettings; // commit author: default and this repository's own
     QSet<QString> m_collapsedSections; // headings the user folded, by title

@@ -63,9 +63,17 @@ QStringList baseLogArguments(int limit)
 
 } // namespace
 
-QStringList logArguments(int limit)
+QStringList logArguments(int limit, const QString &ref)
 {
-    return baseLogArguments(limit);
+    QStringList args = baseLogArguments(limit);
+    if (!ref.isEmpty()) {
+        // One starting point instead of "everything".
+        args.removeAll(QStringLiteral("--exclude=refs/stash"));
+        args.removeAll(QStringLiteral("--all"));
+        // "--" ends the list of names, so git never mistakes the name for a file.
+        args << ref << QStringLiteral("--");
+    }
+    return args;
 }
 
 QStringList searchArguments(SearchField field, const QString &text, int limit)
