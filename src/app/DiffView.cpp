@@ -1,5 +1,7 @@
 #include "DiffView.h"
 
+#include "Theme.h"
+
 #include <QApplication>
 #include <QPushButton>
 #include <QScrollBar>
@@ -17,6 +19,45 @@ DiffView::DiffView(QWidget *parent) : QPlainTextEdit(parent)
     // updateRequest fires whenever the visible text changes or scrolls.
     connect(this, &QPlainTextEdit::updateRequest, this, [this] { placeButtons(); });
     connect(this, &QPlainTextEdit::textChanged, this, [this] { placeButtons(); });
+}
+
+void DiffView::showDiff(const QString &text)
+{
+    QString shown = text;
+    const qsizetype firstBlock = shown.indexOf(QLatin1String("\n@@"));
+    if (!shown.startsWith(QLatin1String("@@")) && firstBlock >= 0)
+        shown = shown.mid(firstBlock + 1);
+    setPlainText(shown);
+    colourLines();
+}
+
+void DiffView::colourLines()
+{
+    const bool dark = Theme::isDark();
+    QList<QTextEdit::ExtraSelection> marks;
+    for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+        const QString line = block.text();
+        QColor back, ink;
+        if (line.startsWith(QLatin1String("@@"))) {
+            back = dark ? QColor(0x1c, 0x25, 0x30) : QColor(0xea, 0xf1, 0xfa);
+            ink = dark ? QColor(0x8f, 0xa6, 0xc4) : QColor(0x44, 0x60, 0x8a);
+        } else if (line.startsWith(QLatin1Char('+'))) {
+            back = dark ? QColor(0x17, 0x30, 0x1f) : QColor(0xe3, 0xf6, 0xea);
+            ink = dark ? QColor(0xc5, 0xf0, 0xd3) : QColor(0x14, 0x53, 0x2d);
+        } else if (line.startsWith(QLatin1Char('-'))) {
+            back = dark ? QColor(0x3a, 0x1c, 0x1f) : QColor(0xfd, 0xe8, 0xe8);
+            ink = dark ? QColor(0xff, 0xd0, 0xd0) : QColor(0x7f, 0x1d, 0x1d);
+        } else {
+            continue;
+        }
+        QTextEdit::ExtraSelection mark;
+        mark.cursor = QTextCursor(block);
+        mark.format.setBackground(back);
+        mark.format.setForeground(ink);
+        mark.format.setProperty(QTextFormat::FullWidthSelection, true);
+        marks.append(mark);
+    }
+    setExtraSelections(marks);
 }
 
 void DiffView::setBlockActions(const QStringList &labels)

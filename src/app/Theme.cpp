@@ -225,6 +225,22 @@ QLineEdit#SideFilter { background: @field; color: @text; border: 1px solid @btnl
     padding: 4px 8px; }
 QLineEdit#SideFilter:focus { border-color: @accent; }
 
+QLabel#FlowTitle { font-size: 15px; font-weight: 600; }
+QLabel#FlowHeading { font-weight: 600; }
+QLabel#FlowNote { color: @quiet; }
+QLabel#FlowSection { color: @quiet; font-size: 11px; font-weight: 600; padding-top: 4px; }
+QLabel#FlowProblem { color: @problem; }
+QFrame#FlowCard { border: 1px solid @line; border-radius: 6px; background: @panel; }
+QFrame#FlowFinish { border: 1px solid @primary; border-radius: 6px; background: @panel; }
+QLabel#PullBranch { background: @btn; border: 1px solid @btnline; border-radius: 4px; padding: 1px 7px; }
+QLabel#PullGood, QLabel#PullWarn, QLabel#PullBad, QLabel#PullQuiet { border-radius: 9px; padding: 2px 9px; }
+QLabel#PullGood { background: @goodback; color: @goodtext; }
+QLabel#PullWarn { background: @warnback; color: @warntext; }
+QLabel#PullBad { background: @badback; color: @problem; }
+QLabel#PullQuiet { background: @hover; color: @muted; }
+QLabel#PullNotice { background: @warnback; color: @warntext; border-radius: 4px; padding: 6px 10px; }
+QListWidget#PullList { border: 0; border-right: 1px solid @line; }
+QFrame#PullLine { color: @line; }
 QToolButton#SegLeft, QToolButton#SegRight {
     background: transparent; color: @muted; border: 1px solid @btnline; padding: 5px 14px; }
 QToolButton#SegLeft { border-top-left-radius: 5px; border-bottom-left-radius: 5px; border-right: 0; }
@@ -235,6 +251,12 @@ QToolButton#SegLeft:checked, QToolButton#SegRight:checked {
     const QList<QPair<QString, QString>> colors = dark
         ? QList<QPair<QString, QString>>{
               {QStringLiteral("@primaryhover"), QStringLiteral("#32906b")},
+              {QStringLiteral("@problem"), QStringLiteral("#ff9d8a")},
+              {QStringLiteral("@goodback"), QStringLiteral("#1d3a2c")},
+              {QStringLiteral("@goodtext"), QStringLiteral("#7bdca9")},
+              {QStringLiteral("@warnback"), QStringLiteral("#3d2f16")},
+              {QStringLiteral("@warntext"), QStringLiteral("#ffcf80")},
+              {QStringLiteral("@badback"), QStringLiteral("#45221e")},
               {QStringLiteral("@primary"), QStringLiteral("#2a7d5c")},
               {QStringLiteral("@panel"), QStringLiteral("#1a1f21")},
               {QStringLiteral("@sidetext"), QStringLiteral("#c9d3cf")},
@@ -255,6 +277,12 @@ QToolButton#SegLeft:checked, QToolButton#SegRight:checked {
               {QStringLiteral("@accent"), QStringLiteral("#4fc08a")}}
         : QList<QPair<QString, QString>>{
               {QStringLiteral("@primaryhover"), QStringLiteral("#237a58")},
+              {QStringLiteral("@problem"), QStringLiteral("#b3261e")},
+              {QStringLiteral("@goodback"), QStringLiteral("#dcf1e6")},
+              {QStringLiteral("@goodtext"), QStringLiteral("#155c40")},
+              {QStringLiteral("@warnback"), QStringLiteral("#fbeed2")},
+              {QStringLiteral("@warntext"), QStringLiteral("#7a4e00")},
+              {QStringLiteral("@badback"), QStringLiteral("#fbdfdb")},
               {QStringLiteral("@primary"), QStringLiteral("#1c6b4c")},
               {QStringLiteral("@panel"), QStringLiteral("#f5f7f6")},
               {QStringLiteral("@sidetext"), QStringLiteral("#2c3833")},
