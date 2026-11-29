@@ -4,11 +4,15 @@ add_executable(vetka WIN32 MACOSX_BUNDLE
     CloneDialog.cpp CloneDialog.h
     ConflictEditor.cpp ConflictEditor.h
     DiffView.cpp DiffView.h
+    FileHistoryView.cpp FileHistoryView.h
+    GitFlowDialog.cpp GitFlowDialog.h
     HistoryView.cpp HistoryView.h
     RebasePlanView.cpp RebasePlanView.h
     HostingClient.cpp HostingClient.h
     Icons.cpp Icons.h
     MainWindow.cpp MainWindow.h
+    NewPullRequestDialog.cpp NewPullRequestDialog.h
+    PullRequestsView.cpp PullRequestsView.h
     RepoListDelegate.cpp RepoListDelegate.h
     RepoPage.cpp RepoPage.h
     Shortcuts.cpp Shortcuts.h

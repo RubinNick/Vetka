@@ -3,6 +3,11 @@
 #include "AuthorDialog.h"
 #include "ConflictEditor.h"
 #include "DiffView.h"
+#include "FileHistoryView.h"
+#include "GitFlowDialog.h"
+#include "HostingClient.h"
+#include "NewPullRequestDialog.h"
+#include "PullRequestsView.h"
 #include "HistoryView.h"
 #include "RebasePlanView.h"
 #include "Shortcuts.h"
@@ -71,7 +76,7 @@ enum Role {
     LetterRole,                  // file lists: git's status letter
     CommitRole,                  // sidebar: full ref name to find in the history
 };
-enum SideKind { SideHeader, SideFileStatus, SideHistory, SideSearch, SideBranch, SideTag, SideRemote, SideRemoteBranch, SideStash, SideFolder };
+enum SideKind { SideHeader, SideFileStatus, SideHistory, SideSearch, SideBranch, SideTag, SideRemote, SideRemoteBranch, SideStash, SideFolder, SidePullRequests };
 
 QColor letterColor(QChar letter)
 {
@@ -390,6 +395,34 @@ RepoPage::RepoPage(const QString &path, AccountStore *accounts, const GitContext
         stagePaths({path}); // staging a file is how git is told "this conflict is resolved"
     });
     m_rightStack->addWidget(m_conflictEditor);
+    // The history and blame of one file take the same place.
+    m_fileHistory = new FileHistoryView(m_queue, m_path, this);
+    connect(m_fileHistory, &FileHistoryView::closeRequested, this, [this] { m_rightStack->setCurrentIndex(0); });
+    connect(m_fileHistory, &FileHistoryView::showCommitRequested, this, [this](const QString &commitId) {
+        // Go to the History view with all branches shown, and select that commit there.
+        m_historyBranch->setCurrentIndex(0);
+        setMode(Mode::History);
+        m_selectedCommit = commitId;
+        loadHistory();
+    });
+    m_rightStack->addWidget(m_fileHistory);
+    // So do the pull requests.
+    m_pulls = new PullRequestsView(this);
+    connect(m_pulls, &PullRequestsView::newRequested, this, &RepoPage::newPullRequest);
+    connect(m_pulls, &PullRequestsView::settingsRequested, this, &RepoPage::settingsRequested);
+    connect(m_pulls, &PullRequestsView::checkoutRequested, this, &RepoPage::checkoutPullRequest);
+    connect(m_pulls, &PullRequestsView::showCommitsRequested, this, &RepoPage::showPullRequestCommits);
+    connect(m_pulls, &PullRequestsView::merged, this, [this] {
+        // The host changed its branches; bring the news here.
+        runWrite({QStringLiteral("fetch"), QStringLiteral("--all"), QStringLiteral("--prune"), QStringLiteral("--progress")},
+                 tr("Fetch"));
+    });
+    connect(m_pulls, &PullRequestsView::openCountChanged, this, [this](int count) {
+        m_openPulls = count;
+        if (m_pullsItem)
+            m_pullsItem->setText(0, count > 0 ? tr("Pull requests  (%1)").arg(count) : tr("Pull requests"));
+    });
+    m_rightStack->addWidget(m_pulls);
     body->addWidget(m_rightStack);
     body->setStretchFactor(0, 0);
     body->setStretchFactor(1, 1);
@@ -485,6 +518,10 @@ QWidget *RepoPage::buildToolbar()
     m_stashButton = flat(tr("Stash"), tr("Put all changes aside for later and get a clean folder"));
     m_discardButton = flat(tr("Discard"), tr("Throw away changes in the selected files"));
     QToolButton *tag = flat(tr("Tag"), tr("Give the selected commit a name, for example a version"));
+    QToolButton *gitFlow = flat(tr("Git-flow"), tr("Start or finish a feature, release or hotfix"));
+    connect(gitFlow, &QToolButton::clicked, this, &RepoPage::openGitFlow);
+    QToolButton *pullRequests = flat(tr("Pull requests"), tr("See, create and merge pull requests on the host"));
+    connect(pullRequests, &QToolButton::clicked, this, &RepoPage::showPullRequests);
     QToolButton *terminal = flat(tr("Terminal"), tr("Open a terminal in the repository folder"));
     QToolButton *explorer = flat(tr("Explorer"), tr("Show the repository folder in the file manager"));
     QToolButton *settings = flat(tr("Settings"), tr("Theme, SSH client and SSH keys"));
@@ -539,11 +576,18 @@ QWidget *RepoPage::buildToolbar()
     layout->addWidget(m_pushButton);
     layout->addWidget(fetch);
     layout->addWidget(divider(this));
-    for (QToolButton *button : {branch, m_mergeButton, m_stashButton, m_discardButton, tag})
-        layout->addWidget(button);
+    // The text-only buttons carry their own padding, so they sit side by side without extra gaps.
+    auto *actions = new QHBoxLayout;
+    actions->setSpacing(0);
+    for (QToolButton *button : {branch, m_mergeButton, m_stashButton, m_discardButton, tag, gitFlow, pullRequests})
+        actions->addWidget(button);
+    layout->addLayout(actions);
     layout->addStretch(1);
+    auto *places = new QHBoxLayout;
+    places->setSpacing(0);
     for (QToolButton *button : {terminal, explorer, settings})
-        layout->addWidget(button);
+        places->addWidget(button);
+    layout->addLayout(places);
     return strip;
 }
 
@@ -735,10 +779,15 @@ QWidget *RepoPage::buildFilePanels()
     m_firstList->setContextMenuPolicy(Qt::CustomContextMenu);
     m_secondList->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_firstList, &QListWidget::customContextMenuRequested, this, [this](const QPoint &position) {
-        if (!m_showingWorkingCopy || m_firstList->selectedItems().isEmpty())
+        if (m_firstList->selectedItems().isEmpty())
             return;
         QMenu menu(this);
-        menu.addAction(tr("Unstage selected"), this, [this] { unstagePaths(selectedPaths(m_firstList)); });
+        // The same list shows staged files, or the files of a commit picked in the history.
+        if (m_showingWorkingCopy) {
+            menu.addAction(tr("Unstage selected"), this, [this] { unstagePaths(selectedPaths(m_firstList)); });
+            menu.addSeparator();
+        }
+        addFileHistoryActions(&menu, m_firstList);
         menu.exec(m_firstList->viewport()->mapToGlobal(position));
     });
     connect(m_secondList, &QListWidget::customContextMenuRequested, this, [this](const QPoint &position) {
@@ -773,6 +822,8 @@ QWidget *RepoPage::buildFilePanels()
         menu.addAction(tr("Stage selected"), this, [this] { stagePaths(selectedPaths(m_secondList)); });
         menu.addSeparator();
         menu.addAction(tr("Discard changes…"), this, &RepoPage::discard);
+        menu.addSeparator();
+        addFileHistoryActions(&menu, m_secondList);
         menu.exec(m_secondList->viewport()->mapToGlobal(position));
     });
 
@@ -1141,6 +1192,8 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
                              SideFileStatus);
     m_historyItem = entry(workspace, tr("History"), SideHistory);
     m_searchItem = entry(workspace, tr("Search"), SideSearch);
+    m_pullsItem = entry(workspace, m_openPulls > 0 ? tr("Pull requests  (%1)").arg(m_openPulls) : tr("Pull requests"),
+                        SidePullRequests);
 
     QTreeWidgetItem *branchSection = section(tr("BRANCHES"));
     for (const QString &branch : std::as_const(branches)) {
@@ -1171,8 +1224,7 @@ void RepoPage::onRefs(const GitResult &refs, const GitResult &remotes, const Git
 
     m_sidebar->expandAll();
     applySidebarFilter();
-    m_sidebar->setCurrentItem(m_mode == Mode::FileStatus ? m_fileStatusItem
-                              : m_mode == Mode::Search ? m_searchItem : m_historyItem);
+    m_sidebar->setCurrentItem(viewItem());
 }
 
 // --- What the lower half shows ------------------------------------------------------------------
@@ -1413,32 +1465,7 @@ void RepoPage::setDiffText(const QString &text)
     m_diff->setBlockActions(actions);
     m_diff->setPlainText(lines.join(QLatin1Char('\n')));
 
-    // Colour whole lines: green for added, red for removed, blue for block headers.
-    const bool dark = Theme::isDark();
-    QList<QTextEdit::ExtraSelection> marks;
-    for (QTextBlock block = m_diff->document()->begin(); block.isValid(); block = block.next()) {
-        const QString line = block.text();
-        QColor back, ink;
-        if (line.startsWith(QLatin1String("@@"))) {
-            back = dark ? QColor(0x1c, 0x25, 0x30) : QColor(0xea, 0xf1, 0xfa);
-            ink = dark ? QColor(0x8f, 0xa6, 0xc4) : QColor(0x44, 0x60, 0x8a);
-        } else if (line.startsWith(QLatin1Char('+'))) {
-            back = dark ? QColor(0x17, 0x30, 0x1f) : QColor(0xe3, 0xf6, 0xea);
-            ink = dark ? QColor(0xc5, 0xf0, 0xd3) : QColor(0x14, 0x53, 0x2d);
-        } else if (line.startsWith(QLatin1Char('-'))) {
-            back = dark ? QColor(0x3a, 0x1c, 0x1f) : QColor(0xfd, 0xe8, 0xe8);
-            ink = dark ? QColor(0xff, 0xd0, 0xd0) : QColor(0x7f, 0x1d, 0x1d);
-        } else {
-            continue;
-        }
-        QTextEdit::ExtraSelection mark;
-        mark.cursor = QTextCursor(block);
-        mark.format.setBackground(back);
-        mark.format.setForeground(ink);
-        mark.format.setProperty(QTextFormat::FullWidthSelection, true);
-        marks.append(mark);
-    }
-    m_diff->setExtraSelections(marks);
+    m_diff->colourLines(); // green for added, red for removed, blue for block headers
 }
 
 // --- Changing the repository --------------------------------------------------------------------
@@ -1469,6 +1496,23 @@ void RepoPage::blockAction(int block, int action)
     args << QStringLiteral("-");
     // Forget which file is shown so the diff is read again after the change.
     runWrite(args, what, patch);
+}
+
+// "File history…" and "Blame…" for the one file that is selected in a file list.
+void RepoPage::addFileHistoryActions(QMenu *menu, QListWidget *list)
+{
+    const QStringList paths = selectedPaths(list);
+    const QString path = paths.value(0);
+    const auto open = [this, path](FileHistoryView::Page page) {
+        m_fileHistory->open(path, page);
+        m_rightStack->setCurrentWidget(m_fileHistory);
+    };
+    QAction *history = menu->addAction(tr("File history…"), this, [open] { open(FileHistoryView::Page::History); });
+    QAction *blame = menu->addAction(tr("Blame…"), this, [open] { open(FileHistoryView::Page::Blame); });
+    blame->setToolTip(tr("Who last changed each line of this file"));
+    // Both look at one file.
+    history->setEnabled(paths.size() == 1);
+    blame->setEnabled(paths.size() == 1);
 }
 
 void RepoPage::showDiffMenu(const QPoint &position)
@@ -2047,6 +2091,269 @@ void RepoPage::chooseAuthor()
 }
 
 // Runs the git commands one after another: each next one starts when the previous has ended.
+void RepoPage::openGitFlow()
+{
+    GitCommand command;
+    command.args = flowSettingsArguments();
+    command.workDir = m_path;
+    // git answers with an error when no git-flow setting exists yet; that just means "not set up".
+    m_queue->run(command, this, [this](const GitResult &result) {
+        GitFlowDialog::State state;
+        state.settings = parseFlowSettings(QString::fromUtf8(result.out));
+        state.localBranches = m_localBranches;
+        state.currentBranch = m_status.branch;
+        state.uncommittedChanges = m_merging || m_status.staged + m_status.unstaged + m_status.conflicted > 0;
+        state.hasOrigin = m_remotes.contains(QStringLiteral("origin"));
+        GitFlowDialog dialog(state, this);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+        const GitFlowDialog::Request request = dialog.request();
+        switch (request.type) {
+        case GitFlowDialog::Request::Setup:
+            // Back to the window afterwards, so the user can go on to start something.
+            runFlow(setupSteps(request.settings, m_localBranches), tr("Git-flow setup"), [this] { openGitFlow(); });
+            break;
+        case GitFlowDialog::Request::Start:
+            runFlow(startSteps(state.settings, request.kind, request.name), tr("Git-flow start"));
+            break;
+        case GitFlowDialog::Request::Finish:
+            runFlow(finishSteps(state.settings, request.branch, request.options), tr("Git-flow finish"));
+            break;
+        case GitFlowDialog::Request::None:
+            break;
+        }
+    });
+}
+
+void RepoPage::runFlow(QList<FlowStep> steps, const QString &title, std::function<void()> then)
+{
+    if (steps.isEmpty()) {
+        m_statusText->setText(tr("%1: done").arg(title));
+        m_cancel->setVisible(false);
+        refresh();
+        if (then)
+            then();
+        return;
+    }
+    const FlowStep step = steps.takeFirst();
+    GitCommand command;
+    command.args = step.args;
+    command.workDir = m_path;
+    command.write = true;
+    m_statusText->setText(tr("%1…").arg(step.what));
+    GitOperation *operation = m_queue->run(command);
+    m_running = operation;
+    m_cancel->setVisible(true);
+    connect(operation, &GitOperation::progress, this,
+            [this, step](const QString &line) { m_statusText->setText(step.what + QStringLiteral(": ") + line); });
+    connect(operation, &GitOperation::finished, this, [this, steps, step, title, then](const GitResult &result) {
+        if (result.ok() || (step.mayBeDoneAlready && !result.cancelled)) {
+            runFlow(steps, title, then);
+            return;
+        }
+        m_cancel->setVisible(false);
+        refresh();
+        if (result.cancelled) {
+            m_statusText->setText(tr("%1: cancelled").arg(title));
+            return;
+        }
+        m_statusText->setText(tr("%1: stopped").arg(title));
+        const QString output = QString::fromUtf8(result.out).trimmed();
+        QString error = QString::fromUtf8(result.err).trimmed();
+        if (error.isEmpty())
+            error = output;
+        QString text = tr("Stopped at this step: %1.\n\n%2").arg(step.what, error.right(1000));
+        if (output.contains(QLatin1String("CONFLICT"))) {
+            text = tr("Stopped at this step: %1.\n\nSome files were changed on both sides. Double-click each file "
+                      "marked U under \"Unstaged files\" to resolve it, then commit. After that open Git-flow and "
+                      "press Finish again; the steps already done are skipped.\n\n%2")
+                       .arg(step.what, output.right(800));
+        }
+        QMessageBox::warning(this, title, text);
+    });
+}
+
+// --- Pull requests -----------------------------------------------------------------------------
+
+// What findPullSource found. The header only mentions its name.
+struct PullSourceResult
+{
+    PullRequestsView::Source source;
+};
+
+QTreeWidgetItem *RepoPage::viewItem() const
+{
+    if (m_pulls && m_rightStack->currentWidget() == m_pulls)
+        return m_pullsItem;
+    return m_mode == Mode::FileStatus ? m_fileStatusItem : m_mode == Mode::Search ? m_searchItem : m_historyItem;
+}
+
+void RepoPage::findPullSource(std::function<void(const PullSourceResult &)> callback)
+{
+    GitCommand command;
+    command.args = {QStringLiteral("remote"), QStringLiteral("get-url"), QStringLiteral("origin")};
+    command.workDir = m_path;
+    m_queue->run(command, this, [this, callback](const GitResult &result) {
+        PullSourceResult found;
+        PullRequestsView::Source &source = found.source;
+        const QString url = QString::fromUtf8(result.out).trimmed();
+        source.project = parseRemoteUrl(url);
+        if (!result.ok() || url.isEmpty()) {
+            source.problem = tr("This repository has no remote named origin, so there is no host to ask for pull requests.");
+        } else if (!source.project.valid()) {
+            source.problem = tr("The address of origin (%1) does not look like a project on a hosting service.").arg(url);
+        } else {
+            // The account for this host; with several, the one that owns the project.
+            QList<Account> matching;
+            const QList<Account> known = m_accounts->accounts();
+            for (const Account &account : known) {
+                if (account.host == source.project.host)
+                    matching.append(account);
+            }
+            const QString host = QUrl(source.project.host).host();
+            if (matching.isEmpty()) {
+                source.problem = tr("No account for %1 is set up yet.\n\nAdd it in Settings under Accounts, with a "
+                                    "token that may read and write the repository. Pull requests work with GitHub so far.")
+                                     .arg(host);
+                source.offerSettings = true;
+            } else {
+                source.account = matching.first();
+                for (const Account &account : std::as_const(matching)) {
+                    if (account.username.compare(source.project.owner, Qt::CaseInsensitive) == 0)
+                        source.account = account;
+                }
+                if (!pulls::supported(source.account.kind)) {
+                    source.problem = tr("Pull requests work with GitHub so far. GitLab and Bitbucket will follow.");
+                } else {
+                    source.token = GitCredentials(m_queue->context().gitPath).token(source.account);
+                    if (source.token.isEmpty()) {
+                        source.problem = tr("The token of %1 was not found in the password store.\n\nAdd the account "
+                                            "again in Settings under Accounts.")
+                                             .arg(source.account.label());
+                        source.offerSettings = true;
+                    }
+                }
+            }
+        }
+        callback(found);
+    });
+}
+
+void RepoPage::showPullRequests()
+{
+    m_rightStack->setCurrentWidget(m_pulls);
+    m_sidebar->setCurrentItem(viewItem());
+    findPullSource([this](const PullSourceResult &found) {
+        m_pullProject = found.source.project.fullName();
+        m_pulls->setSource(found.source);
+    });
+}
+
+void RepoPage::newPullRequest()
+{
+    findPullSource([this](const PullSourceResult &found) {
+        const PullRequestsView::Source source = found.source;
+        if (!source.problem.isEmpty()) {
+            // The page explains what is missing.
+            showPullRequests();
+            return;
+        }
+        NewPullRequestDialog::State state;
+        state.where = tr("%1 · signed in as %2").arg(source.project.label(), source.account.username);
+        state.repositoryPath = m_path;
+        state.localBranches = m_localBranches;
+        for (const QString &branch : std::as_const(m_remoteBranches)) {
+            if (branch.startsWith(QLatin1String("origin/")))
+                state.remoteBranches << branch.mid(7);
+        }
+        state.currentBranch = m_status.branch;
+        NewPullRequestDialog dialog(state, m_queue, this);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+        const NewPullRequest request = dialog.request();
+        const bool browser = dialog.openInBrowser();
+
+        // Asks the host; runs after the push, or right away when nothing needs pushing.
+        const auto create = [this, source, request, browser] {
+            m_statusText->setText(tr("Creating the pull request…"));
+            // The client belongs to this page and removes itself when the answer is in.
+            auto *client = new HostingClient(this);
+            client->createPull(source.account, source.token, source.project, request,
+                               [this, client, browser](bool ok, const PullRequest &pull, const QString &error) {
+                client->deleteLater();
+                if (!ok) {
+                    m_statusText->setText(tr("Pull request: failed"));
+                    QMessageBox::warning(this, tr("New pull request"),
+                                         tr("The pull request was not created.\n\n%1").arg(error));
+                    return;
+                }
+                m_statusText->setText(tr("Pull request #%1 created.").arg(pull.number));
+                if (browser && !pull.webUrl.isEmpty())
+                    QDesktopServices::openUrl(QUrl(pull.webUrl));
+                m_rightStack->setCurrentWidget(m_pulls);
+                m_sidebar->setCurrentItem(viewItem());
+                m_pulls->showCreated(pull.number);
+            });
+        };
+        if (dialog.needsPush()) {
+            runFlow({FlowStep{{QStringLiteral("push"), QStringLiteral("--progress"), QStringLiteral("--set-upstream"),
+                               QStringLiteral("origin"), request.sourceBranch},
+                              tr("Pushing %1").arg(request.sourceBranch), false}},
+                    tr("New pull request"), create);
+        } else {
+            create();
+        }
+    });
+}
+
+void RepoPage::checkoutPullRequest(const PullRequest &pull)
+{
+    if (m_localBranches.contains(pull.sourceBranch) && pull.sourceBranch == m_status.branch) {
+        m_statusText->setText(tr("You are on %1 already.").arg(pull.sourceBranch));
+        return;
+    }
+    QList<FlowStep> steps;
+    const bool foreign = !pull.sourceProject.isEmpty() && pull.sourceProject != m_pullProject;
+    if (foreign) {
+        // The branch lives in someone else's copy of the project. GitHub offers every pull
+        // request under "pull/<number>/head"; that becomes a local branch "pr-<number>".
+        const QString local = QStringLiteral("pr-%1").arg(pull.number);
+        if (m_status.branch == local) {
+            steps << FlowStep{{QStringLiteral("pull"), QStringLiteral("--ff-only"), QStringLiteral("origin"),
+                               QStringLiteral("pull/%1/head").arg(pull.number)},
+                              tr("Updating %1").arg(local), false};
+        } else {
+            steps << FlowStep{{QStringLiteral("fetch"), QStringLiteral("origin"),
+                               QStringLiteral("+pull/%1/head:%2").arg(pull.number).arg(local)},
+                              tr("Downloading pull request #%1").arg(pull.number), false};
+            steps << FlowStep{{QStringLiteral("switch"), local}, tr("Switching to %1").arg(local), false};
+        }
+    } else {
+        // "git switch" creates the local branch from origin's when it does not exist here yet.
+        steps << FlowStep{{QStringLiteral("fetch"), QStringLiteral("origin"), pull.sourceBranch},
+                          tr("Downloading %1").arg(pull.sourceBranch), false};
+        steps << FlowStep{{QStringLiteral("switch"), pull.sourceBranch}, tr("Switching to %1").arg(pull.sourceBranch), false};
+    }
+    runFlow(steps, tr("Check out pull request"));
+}
+
+void RepoPage::showPullRequestCommits(const PullRequest &pull)
+{
+    // The "Show" list above the graph knows the branches; prefer the host's copy of the branch.
+    int index = m_historyBranch->findData(QStringLiteral("refs/remotes/origin/") + pull.sourceBranch);
+    if (index < 0)
+        index = m_historyBranch->findData(QStringLiteral("refs/heads/") + pull.sourceBranch);
+    if (index < 0) {
+        QMessageBox::information(this, tr("Pull requests"),
+                                 tr("The branch %1 is not downloaded yet. Press Fetch and try again.").arg(pull.sourceBranch));
+        return;
+    }
+    m_historyBranch->setCurrentIndex(index);
+    m_selectedCommit = pull.headCommit;
+    setMode(Mode::History);
+    loadHistory();
+}
+
 void RepoPage::saveAuthor(QList<QStringList> commands)
 {
     if (commands.isEmpty()) {
@@ -2176,12 +2483,14 @@ void RepoPage::sidebarClicked(QTreeWidgetItem *item)
     case SideSearch:
         setMode(Mode::Search);
         break;
+    case SidePullRequests:
+        showPullRequests();
+        break;
     case SideFolder:
     case SideHeader: {
         // A click on a heading folds or unfolds its section. The highlighted row stays the
         // view that is open, as a heading itself cannot be selected.
-        m_sidebar->setCurrentItem(m_mode == Mode::FileStatus ? m_fileStatusItem
-                                  : m_mode == Mode::Search ? m_searchItem : m_historyItem);
+        m_sidebar->setCurrentItem(viewItem());
         // Sections are remembered by their title, folders by their full path.
         const bool folder = item->data(0, KindRole).toInt() == SideFolder;
         const QString key = item->data(0, folder ? NameRole : TitleRole).toString();

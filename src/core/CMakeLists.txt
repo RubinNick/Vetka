@@ -4,13 +4,16 @@ add_library(vetka_core STATIC
     Author.cpp Author.h
     AskpassBroker.cpp AskpassBroker.h
     AskpassProtocol.h
+    FileHistory.cpp FileHistory.h
     GitContext.cpp GitContext.h
+    GitFlow.cpp GitFlow.h
     GitExecutable.cpp GitExecutable.h
     GitOperation.cpp GitOperation.h
     GitTypes.h
     Conflict.cpp Conflict.h
     History.cpp History.h
     Patch.cpp Patch.h
+    PullRequests.cpp PullRequests.h
     RebasePlan.cpp RebasePlan.h
     RepoQueue.cpp RepoQueue.h
     RepoRegistry.cpp RepoRegistry.h

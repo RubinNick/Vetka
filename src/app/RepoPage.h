@@ -2,13 +2,17 @@
 
 #include "core/Author.h"
 #include "core/GitContext.h"
+#include "core/GitFlow.h"
 #include "core/GitTypes.h"
 #include "core/History.h"
+#include "core/PullRequests.h"
 #include "core/StatusParser.h"
 
 #include <QSet>
 #include <QPointer>
 #include <QWidget>
+
+#include <functional>
 
 class QCheckBox;
 class QComboBox;
@@ -16,6 +20,7 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
+class QMenu;
 class QPlainTextEdit;
 class QPushButton;
 class QStackedWidget;
@@ -29,8 +34,11 @@ namespace vetka {
 class AccountStore;
 class ConflictEditor;
 class DiffView;
+class FileHistoryView;
 class GitOperation;
 class HistoryModel;
+class PullRequestsView;
+struct PullSourceResult; // defined in RepoPage.cpp
 class RebasePlanView;
 class RepoQueue;
 
@@ -82,6 +90,7 @@ private:
     // Stages, unstages or throws away one block of the file shown in the diff view.
     void blockAction(int block, int action);
     void showDiffMenu(const QPoint &position);
+    void addFileHistoryActions(QMenu *menu, QListWidget *list);
     void checkForOutsideChanges();
 
     // Runs a git command that changes something, reports failure, then refreshes.
@@ -109,6 +118,20 @@ private:
     void stash();
     void merge(const QString &branch = QString());
     void createTag(const QString &commit = QString());
+    // Git-flow: reads the setup, shows the window, then runs what was chosen there.
+    void openGitFlow();
+    // Runs git commands one after another and stops at the first that fails.
+    // "then" runs after the last step went well.
+    void runFlow(QList<FlowStep> steps, const QString &title, std::function<void()> then = {});
+    // Pull requests: the page, the "new" window, and what its buttons do.
+    void showPullRequests();
+    void newPullRequest();
+    void checkoutPullRequest(const PullRequest &pull);
+    void showPullRequestCommits(const PullRequest &pull);
+    // Finds the project on the host, the account for it and its token, then calls back.
+    void findPullSource(std::function<void(const PullSourceResult &)> callback);
+    // The sidebar row of the view that is open now.
+    QTreeWidgetItem *viewItem() const;
     // Repeats the current branch's own commits on top of a branch or commit, after asking.
     void rebase(const QString &onto);
     // Interactive rebase: first the plan screen for "first" and all commits after it, then git.
@@ -162,6 +185,11 @@ private:
     QToolButton *m_discardButton;
     QTreeWidget *m_sidebar;
     QLineEdit *m_sideFilter = nullptr;
+    FileHistoryView *m_fileHistory = nullptr; // history and blame of one file
+    PullRequestsView *m_pulls = nullptr;      // the pull requests of the project on the host
+    QTreeWidgetItem *m_pullsItem = nullptr;
+    int m_openPulls = -1; // how many open pull requests; -1 while unknown
+    QString m_pullProject; // "owner/name" of the project the page shows
     QWidget *m_branchBar = nullptr;      // "Show [branch]" above the history graph
     QComboBox *m_historyBranch = nullptr; // which branch the graph shows; data is the ref name
     QToolButton *m_authorButton = nullptr;

@@ -21,6 +21,12 @@ public:
     // Which lines count as block headers: those that start with this text. Normally "@@ ".
     void setBlockPrefix(const QString &prefix);
 
+    // Shows git's diff text: skips the technical header above the first block and colours the lines.
+    void showDiff(const QString &text);
+    // Colours whole lines by their first character: green for added ("+"), red for removed ("-"),
+    // blue for block headers ("@@").
+    void colourLines();
+
 signals:
     // A button was pressed. "block" counts the blocks from 0; "action" is the position of the
     // label in the list given to setBlockActions().
