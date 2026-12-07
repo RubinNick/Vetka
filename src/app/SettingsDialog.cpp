@@ -1,5 +1,7 @@
 #include "SettingsDialog.h"
 
+#include "DeviceLoginDialog.h"
+
 #include "HostingClient.h"
 #include "Theme.h"
 
@@ -192,6 +194,17 @@ void SettingsDialog::addAccount()
     auto *token = new QLineEdit(&dialog);
     token->setEchoMode(QLineEdit::Password);
     auto *tokenLabel = new QLabel(&dialog);
+    // Signing in through the browser, where the host offers it; the token field stays as the other way.
+    auto *browser = new QPushButton(tr("Sign in with browser…"), &dialog);
+    browser->setObjectName(QStringLiteral("Primary"));
+    browser->setAutoDefault(false);
+    auto *browserNote = hint(tr("or paste a token below"), &dialog);
+    auto *browserRow = new QWidget(&dialog);
+    auto *browserLayout = new QHBoxLayout(browserRow);
+    browserLayout->setContentsMargins(0, 0, 0, 0);
+    browserLayout->addWidget(browser);
+    browserLayout->addWidget(browserNote, 1);
+    auto *browserLabel = new QLabel(tr("Sign in"), &dialog);
     auto *message = hint(QString(), &dialog);
     message->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
@@ -202,6 +215,7 @@ void SettingsDialog::addAccount()
     form->addRow(tr("Type"), type);
     form->addRow(tr("Host"), host);
     form->addRow(loginLabel, login);
+    form->addRow(browserLabel, browserRow);
     form->addRow(tokenLabel, token);
     auto *layout = new QVBoxLayout(&dialog);
     layout->addLayout(form);
@@ -249,6 +263,17 @@ void SettingsDialog::addAccount()
     };
     connect(type, &QComboBox::currentIndexChanged, &dialog, adapt);
     adapt();
+    // The browser way exists only where Vetka is registered (github.com), so the row follows
+    // the type and the host address.
+    const auto offerBrowser = [&] {
+        const bool offered = kindNow() == Account::Kind::GitHub
+                             && !devicelogin::clientId(Account::normalizeHost(host->text())).isEmpty();
+        browserLabel->setVisible(offered);
+        browserRow->setVisible(offered);
+    };
+    connect(type, &QComboBox::currentIndexChanged, &dialog, offerBrowser);
+    connect(host, &QLineEdit::textChanged, &dialog, offerBrowser);
+    offerBrowser();
 
     HostingClient client;
     connect(add, &QPushButton::clicked, &dialog, [&] {
@@ -299,6 +324,16 @@ void SettingsDialog::addAccount()
             return;
         }
         finish(checked);
+    });
+
+    connect(browser, &QPushButton::clicked, &dialog, [&] {
+        const QString address = Account::normalizeHost(host->text());
+        DeviceLoginDialog login(address, devicelogin::clientId(address), &dialog);
+        if (login.exec() != QDialog::Accepted)
+            return;
+        // The token goes the same way as a pasted one: checked with the host, then stored.
+        token->setText(login.token());
+        add->click();
     });
 
     if (dialog.exec() == QDialog::Accepted)

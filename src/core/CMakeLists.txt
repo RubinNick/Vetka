@@ -11,6 +11,7 @@ add_library(vetka_core STATIC
     GitOperation.cpp GitOperation.h
     GitTypes.h
     Conflict.cpp Conflict.h
+    DeviceLogin.cpp DeviceLogin.h
     History.cpp History.h
     Patch.cpp Patch.h
     PullRequests.cpp PullRequests.h

@@ -225,6 +225,7 @@ QLineEdit#SideFilter { background: @field; color: @text; border: 1px solid @btnl
     padding: 4px 8px; }
 QLineEdit#SideFilter:focus { border-color: @accent; }
 
+QLabel#LoginCode { background: @field; border: 1px solid @btnline; border-radius: 6px; }
 QLabel#FlowTitle { font-size: 15px; font-weight: 600; }
 QLabel#FlowHeading { font-weight: 600; }
 QLabel#FlowNote { color: @quiet; }
