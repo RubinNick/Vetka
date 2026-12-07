@@ -3,6 +3,7 @@ add_executable(vetka WIN32 MACOSX_BUNDLE
     main.cpp
     CloneDialog.cpp CloneDialog.h
     ConflictEditor.cpp ConflictEditor.h
+    DeviceLoginDialog.cpp DeviceLoginDialog.h
     DiffView.cpp DiffView.h
     FileHistoryView.cpp FileHistoryView.h
     GitFlowDialog.cpp GitFlowDialog.h

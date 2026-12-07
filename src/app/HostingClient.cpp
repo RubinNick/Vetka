@@ -186,4 +186,47 @@ void HostingClient::mergePull(const Account &account, const QString &token, cons
     });
 }
 
+// --- Sign-in through the browser ------------------------------------------------------------------
+
+QNetworkReply *HostingClient::postForm(const QUrl &url, const QByteArray &form)
+{
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/x-www-form-urlencoded"));
+    request.setRawHeader("Accept", "application/json"); // otherwise GitHub answers in form style
+    request.setRawHeader("User-Agent", "Vetka");
+    request.setTransferTimeout(20000);
+    return m_network->post(request, form);
+}
+
+void HostingClient::requestDeviceCode(const QString &host, const QString &clientId,
+                                      std::function<void(const DeviceCode &)> callback)
+{
+    QNetworkReply *reply = postForm(devicelogin::codeUrl(host), devicelogin::codeBody(clientId));
+    connect(reply, &QNetworkReply::finished, this, [reply, callback] {
+        reply->deleteLater();
+        // A refusal comes with an explanation in the answer, so read it either way.
+        DeviceCode code = devicelogin::parseCode(reply->readAll());
+        if (!code.valid() && reply->error() != QNetworkReply::NoError
+            && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 0)
+            code.error = tr("Could not reach the host: %1").arg(reply->errorString());
+        callback(code);
+    });
+}
+
+void HostingClient::askDeviceToken(const QString &host, const QString &clientId, const QString &deviceCode,
+                                   std::function<void(const DeviceTokenAnswer &)> callback)
+{
+    QNetworkReply *reply = postForm(devicelogin::tokenUrl(host), devicelogin::tokenBody(clientId, deviceCode));
+    connect(reply, &QNetworkReply::finished, this, [reply, callback] {
+        reply->deleteLater();
+        DeviceTokenAnswer answer = devicelogin::parseToken(reply->readAll());
+        if (answer.state == DeviceTokenAnswer::State::Failed && reply->error() != QNetworkReply::NoError
+            && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 0) {
+            // No connection for a moment is no reason to give up; the next question may get through.
+            answer.state = DeviceTokenAnswer::State::Pending;
+        }
+        callback(answer);
+    });
+}
+
 } // namespace vetka

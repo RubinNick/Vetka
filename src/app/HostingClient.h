@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Accounts.h"
+#include "core/DeviceLogin.h"
 #include "core/PullRequests.h"
 
 #include <QObject>
@@ -51,7 +52,16 @@ public:
     void mergePull(const Account &account, const QString &token, const RemoteProject &project, int number,
                    MergeMethod method, std::function<void(bool ok, const QString &error)> callback);
 
+    // --- Sign-in through the browser (GitHub device flow) ---------------------------------------
+    // Step 1: asks for the code the user types in the browser.
+    void requestDeviceCode(const QString &host, const QString &clientId,
+                           std::function<void(const DeviceCode &code)> callback);
+    // Step 3, repeated: asks whether the user approved.
+    void askDeviceToken(const QString &host, const QString &clientId, const QString &deviceCode,
+                        std::function<void(const DeviceTokenAnswer &answer)> callback);
+
 private:
+    QNetworkReply *postForm(const QUrl &url, const QByteArray &form);
     // Sends data: "verb" is POST or PUT.
     QNetworkReply *send(const QByteArray &verb, const QUrl &url, const QByteArray &body, const Account &account,
                         const QString &token);
